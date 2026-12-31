@@ -1,4 +1,4 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "@/lib/icons";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
 interface ModelPickerProps {

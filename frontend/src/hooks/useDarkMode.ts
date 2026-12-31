@@ -4,20 +4,17 @@ import { publishThemeChange } from "@/lib/theme-store";
 
 const STORAGE_KEY = "qa-theme";
 
-function getSystemPreference(): boolean {
-  if (typeof window.matchMedia !== "function") return false;
-  try {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  } catch {
-    return false;
-  }
-}
-
+/**
+ * Light is the product default. The OS `prefers-color-scheme` is deliberately
+ * NOT consulted — dark ships only when the user picks it in-app.
+ *
+ * This must stay in lockstep with `public/theme-boot.js`, which applies the
+ * same rule before React mounts. When the two disagree the page boots in one
+ * theme and flips to the other on hydration, which is both a visible flash and
+ * the wrong default.
+ */
 function getPreferredTheme(): boolean {
-  const saved = safeGet(STORAGE_KEY);
-  if (saved === "dark") return true;
-  if (saved === "light") return false;
-  return getSystemPreference();
+  return safeGet(STORAGE_KEY) === "dark";
 }
 
 export function useDarkMode() {
@@ -39,33 +36,14 @@ export function useDarkMode() {
       if (!changed) publishThemeChange();
     };
 
+    // Cross-tab sync only. The OS preference is not watched: light is the
+    // product default, so a system theme change must not move the app off it.
     const onStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY && event.key !== null) return;
       syncTheme(getPreferredTheme());
     };
     window.addEventListener("storage", onStorage);
-
-    if (typeof window.matchMedia !== "function") {
-      return () => window.removeEventListener("storage", onStorage);
-    }
-
-    let mediaQuery: MediaQueryList;
-    try {
-      mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    } catch {
-      return () => window.removeEventListener("storage", onStorage);
-    }
-
-    const onSystemChange = (event: MediaQueryListEvent) => {
-      if (safeGet(STORAGE_KEY) !== null) return;
-      syncTheme(event.matches);
-    };
-    mediaQuery.addEventListener("change", onSystemChange);
-
-    return () => {
-      window.removeEventListener("storage", onStorage);
-      mediaQuery.removeEventListener("change", onSystemChange);
-    };
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   const toggle = useCallback(() => {

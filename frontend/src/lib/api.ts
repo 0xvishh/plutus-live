@@ -6,7 +6,18 @@ import type {
   OptionsPayoffResponse,
 } from "@/lib/options";
 
-const BASE = "";
+// Same-origin by default (the dev server proxies), but a production build can
+// point straight at the API.
+//
+// Why this exists: on Vercel, `/sessions` did not proxy — it 307-redirected to
+// api.clawger.com, and browsers STRIP the Authorization header when following
+// a cross-origin redirect. Every key was rejected as invalid no matter what
+// the user typed. Other paths (/health, /plutus/*) proxied correctly, which
+// made it look like an auth bug rather than a routing one.
+//
+// CORS on the API already allows this origin, the authorization header, and
+// credentials, so calling it directly is simpler than fighting the rewrite.
+const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 
 export class ApiError extends Error {
   status: number;
@@ -148,7 +159,13 @@ export const api = {
   getRunCode: (id: string) => request<Record<string, string>>(`/runs/${id}/code`),
   getRunFactor: (id: string) => request<FactorReportPayload>(`/runs/${id}/factor`),
   getRunPine: (id: string) => request<PineScriptResult>(`/runs/${id}/pine`),
-  listSessions: () => request<SessionItem[]>("/sessions"),
+  // `titlePrefix` filters server-side, BEFORE the row limit. Signal Scan needs
+  // that: it wants the newest `scheduled-research:` session, and filtering a
+  // generic newest-50 client-side loses the scan as soon as 50 chats outrank it.
+  listSessions: (titlePrefix?: string) =>
+    request<SessionItem[]>(
+      titlePrefix ? `/sessions?title_prefix=${encodeURIComponent(titlePrefix)}` : "/sessions",
+    ),
   createSession: (title?: string) => request<SessionItem>("/sessions", { method: "POST", body: JSON.stringify({ title: title || "" }) }),
   deleteSession: (sid: string) => request<{ status: string }>(`/sessions/${sid}`, { method: "DELETE" }),
   renameSession: (sid: string, title: string) => request<{ status: string }>(`/sessions/${sid}`, { method: "PATCH", body: JSON.stringify({ title }) }),
@@ -162,6 +179,23 @@ export const api = {
     request<ScheduledRun>("/scheduled-runs", { method: "POST", body: JSON.stringify(body) }),
   deleteScheduledRun: (id: string) =>
     request<void>(`/scheduled-runs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  // Template catalogue. `body` is null on every list row -- only the
+  // single-playbook GET below carries the instruction text.
+  listScheduledPlaybooks: (signal?: AbortSignal) =>
+    request<PlaybookDetail[]>("/scheduled-runs/playbooks", { signal }),
+  // One-click "schedule this template": posting `{}` uses the template's own
+  // suggested cadence, timezone, and variable defaults.
+  createScheduledRunFromPlaybook: (slug: string, body: CreateRunFromPlaybookRequest = {}) =>
+    request<ScheduledRun>(`/scheduled-runs/playbooks/${encodeURIComponent(slug)}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  // Research playbook catalogue (src/scheduled_research/playbooks). Signal
+  // Scan reads this for the plan copy (name, description, data_capabilities);
+  // the instruction `body` is never sent as a chat message -- the scheduled
+  // job owns the prompt.
+  getScheduledPlaybook: (slug: string) =>
+    request<PlaybookDetail>(`/scheduled-runs/playbooks/${encodeURIComponent(slug)}`),
   sendMessage: (sid: string, content: string) => request<{ message_id: string; attempt_id: string }>(`/sessions/${sid}/messages`, { method: "POST", body: JSON.stringify({ content }) }),
   cancelSession: (sid: string) => request<{ status: string }>(`/sessions/${sid}/cancel`, { method: "POST" }),
   getSessionMessages: (sid: string) => request<MessageItem[]>(`/sessions/${sid}/messages`),
@@ -314,7 +348,214 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ broker }),
     }),
+
+  // Plutus read-only routes (src/api/plutus_routes.py). GET only, no broker
+  // writes -- a disconnected/uncredentialed broker or an empty journal is a
+  // normal `ok: false` / empty-array response, never a 500.
+  getPlutusPortfolio: (profileId?: string) =>
+    request<PlutusPortfolioResponse>(
+      `/plutus/portfolio${profileId ? `?profile_id=${encodeURIComponent(profileId)}` : ""}`,
+    ),
+  // Portfolio value over time. Recorded only when a live broker read
+  // succeeds -- nothing is back-filled, so an empty list means "no snapshot
+  // yet", not an error. `days` is a calendar-age window, not a row count.
+  getPlutusPortfolioHistory: (days?: number) =>
+    request<PortfolioHistoryResponse>(
+      `/plutus/portfolio/history${days ? `?days=${encodeURIComponent(String(days))}` : ""}`,
+    ),
+  getPlutusSectorExposure: (candidateTickers: string[], heldTickers: string[] = []) => {
+    const q = new URLSearchParams();
+    for (const ticker of candidateTickers) q.append("candidate_tickers", ticker);
+    for (const ticker of heldTickers) q.append("held_tickers", ticker);
+    return request<SectorExposureResponse>(`/plutus/sector-exposure?${q.toString()}`);
+  },
+  // Requires setup_type -- there is no "all setups" mode. The Journal page
+  // derives its aggregate hit-rate-per-horizon from /memory/calibration
+  // instead (that query has no setup_type filter), so this fetcher is wired
+  // for future setup-scoped lookups rather than the default aggregate view.
+  getPlutusMemoryHitRate: (setupType: string, horizonDays: number, ticker?: string, sector?: string) => {
+    const q = new URLSearchParams({ setup_type: setupType, horizon_days: String(horizonDays) });
+    if (ticker) q.set("ticker", ticker);
+    if (sector) q.set("sector", sector);
+    return request<MemoryHitRateResponse>(`/plutus/memory/hit-rate?${q.toString()}`);
+  },
+  getPlutusMemoryAvoidList: (horizonDays: number) =>
+    request<MemoryAvoidListResponse>(`/plutus/memory/avoid-list?horizon_days=${encodeURIComponent(String(horizonDays))}`),
+
+  /**
+   * Calls already journalled whose horizons have not all settled.
+   *
+   * Every other panel on the Journal page needs OUTCOMES, and a signal
+   * recorded today has none for at least a day -- so 23 real recorded calls
+   * rendered as a completely empty page, indistinguishable from a journal
+   * that had never been written to.
+   */
+  getPlutusMemoryOpenSignals: () =>
+    request<OpenSignalsResponse>(`/plutus/memory/open-signals`),
+  getPlutusMemoryCalibration: (horizonDays: number) =>
+    request<MemoryCalibrationResponse>(`/plutus/memory/calibration?horizon_days=${encodeURIComponent(String(horizonDays))}`),
+
+  // IBKR local socket setup (src/api/live_routes.py). There is no IBKR API
+  // key: this is the address of a TWS / IB Gateway the operator runs, plus a
+  // live diagnostic of what is reachable. The GET is the "test connection"
+  // call -- it re-runs the real port/SDK check every time.
+  getIbkrLocalConfig: () => request<IbkrLocalConfigResponse>("/live/connectors/ibkr/local"),
+  saveIbkrLocalConfig: (body: IbkrLocalConfigInput) =>
+    request<IbkrLocalConfigResponse>("/live/connectors/ibkr/local", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  // IBKR Client Portal Gateway status. The live path: the gateway runs on its
+  // own host, the agent reaches it over an SSH tunnel, and nothing here is
+  // configurable -- hence read-only, and hence no save sibling.
+  getIbkrCportalStatus: () => request<IbkrCportalStatus>("/live/connectors/ibkr/cportal"),
 };
+
+/** Mirrors get_ibkr_cportal_status_endpoint in live_routes.py. Deliberately
+ * carries no account identifier and no session material. */
+export interface IbkrCportalStatus {
+  reachable: boolean;
+  authenticated: boolean;
+  message?: string | null;
+}
+
+// --- IBKR local connection ---
+// Mirrors IBKRLocalConfigRequest + _ibkr_local_payload in live_routes.py.
+// The backend rejects any field beyond these, credentials included.
+
+export interface IbkrLocalConfigInput {
+  host: string;
+  port: number;
+  client_id: number;
+  profile?: "paper" | "live-readonly";
+}
+
+export interface IbkrLocalPortScan {
+  profile: string;
+  label: string;
+  host: string;
+  port: number;
+  open: boolean;
+}
+
+export interface IbkrLocalStatus {
+  status: "ok" | "error";
+  sdk: { package: string; installed: boolean };
+  ports?: IbkrLocalPortScan[];
+  target: { host: string; port: number; open: boolean };
+  account?: { accounts: string[]; profile: string } | null;
+  error?: string | null;
+}
+
+export interface IbkrLocalConfigResponse {
+  config: {
+    host: string;
+    port: number;
+    client_id: number;
+    profile: "paper" | "live-readonly";
+    /** Always true. The connector has no execution path to enable. */
+    readonly: boolean;
+  };
+  /** False until the operator has saved once -- drives the first-run default. */
+  saved: boolean;
+  status: IbkrLocalStatus;
+}
+
+// --- Plutus (Portfolio / Journal) types ---
+// Mirror src/api/plutus_routes.py response models exactly -- see that file
+// for the authoritative shapes before changing any field here.
+
+/** One broker position, enriched by PortfolioContextTool. Raw connector
+ * fields vary (see portfolio.py's _QUANTITY_KEYS / avg_cost note), so this
+ * is deliberately loose beyond the fields the backend guarantees. */
+export interface PlutusPosition {
+  symbol?: string;
+  avg_cost?: number | string | null;
+  average_cost?: number | string | null;
+  quantity?: number | string | null;
+  position?: number | string | null;
+  current_price?: number | null;
+  /** Sign-aware: positive for a gain on either a long or a short. */
+  unrealized_pct?: number | null;
+  /** Present only for losing long positions (backend-gated). */
+  averaging_down?: {
+    new_avg_cost: number;
+    breakeven_move_pct_needed: number;
+    note: string;
+  } | null;
+  [key: string]: unknown;
+}
+
+export interface PlutusPortfolioResponse {
+  ok: boolean;
+  account?: Record<string, unknown> | null;
+  positions: PlutusPosition[];
+  error?: string | null;
+}
+
+/** One recorded day of portfolio value. Mirrors the portfolio_snapshots
+ * table in plutus_ext/memory.py. `cash` is null whenever the connector
+ * reports no account summary (most non-IBKR brokers). Day change is NOT a
+ * field here -- it is derived client-side from consecutive snapshots. */
+export interface PortfolioSnapshot {
+  snapshot_date: string;
+  recorded_at: string;
+  market_value: number;
+  unrealized_pnl: number;
+  cash: number | null;
+  position_count: number;
+}
+
+export interface PortfolioHistoryResponse {
+  ok: boolean;
+  snapshots: PortfolioSnapshot[];
+  error?: string | null;
+}
+
+export interface SectorExposureSector {
+  candidates: string[];
+  held_count: number;
+}
+
+export interface SectorExposureResponse {
+  ok: boolean;
+  by_sector: Record<string, SectorExposureSector>;
+  unclassified: string[];
+  error?: string | null;
+}
+
+export interface MemoryHitRateResponse {
+  ok: boolean;
+  sample_count: number;
+  hit_rate: number | null;
+  error?: string | null;
+}
+
+export interface AvoidListEntry {
+  ticker: string;
+  setup_type: string;
+  sample_count: number;
+  hit_rate: number;
+}
+
+export interface MemoryAvoidListResponse {
+  ok: boolean;
+  avoid_list: AvoidListEntry[];
+  error?: string | null;
+}
+
+export interface CalibrationBucket {
+  conviction_range: [number, number];
+  sample_count: number;
+  realized_win_rate: number | null;
+}
+
+export interface MemoryCalibrationResponse {
+  ok: boolean;
+  calibration_curve: CalibrationBucket[];
+  error?: string | null;
+}
 
 // --- Scheduled research types ---
 
@@ -339,6 +580,37 @@ export interface CreateScheduledRunRequest {
   schedule: string;
   timezone?: string | null;
   config?: Record<string, unknown>;
+  /**
+   * Explicit first-fire epoch-ms. POST /scheduled-runs is an upsert keyed on
+   * `id`, so re-posting an existing job with `next_run_at: Date.now()` is the
+   * supported way to make the scheduler dispatch it on its next tick — there
+   * is no separate run-now endpoint. Omit for a normal create.
+   */
+  next_run_at?: number;
+}
+
+// Mirrors CreateRunFromPlaybookRequest in src/api/scheduled_routes.py. Every
+// field is optional: `{}` schedules the template as authored.
+export interface CreateRunFromPlaybookRequest {
+  id?: string;
+  schedule?: string;
+  timezone?: string | null;
+  variables?: Record<string, string>;
+  config?: Record<string, unknown>;
+  next_run_at?: number;
+}
+
+// Mirrors PlaybookResponse in src/api/scheduled_routes.py.
+export interface PlaybookDetail {
+  slug: string;
+  name: string;
+  description: string;
+  suggested_schedule: string;
+  suggested_timezone: string | null;
+  markets: string[];
+  data_capabilities: string[];
+  variables: Record<string, string>;
+  body: string | null;
 }
 
 // --- Swarm types ---
@@ -1238,4 +1510,24 @@ export interface ToolTrailItem {
   preview?: string;
   call_id?: string;
   timestamp?: number;
+}
+
+
+export interface OpenSignal {
+  journal_id: number;
+  ticker: string;
+  setup_type: string;
+  sector: string | null;
+  direction: "long" | "short";
+  conviction: number;
+  price_at_signal: number;
+  signal_date: string;
+  horizons_settled: number;
+  horizons_total: number;
+}
+
+export interface OpenSignalsResponse {
+  ok: boolean;
+  signals: OpenSignal[];
+  error?: string | null;
 }

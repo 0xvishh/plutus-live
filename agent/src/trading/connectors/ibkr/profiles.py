@@ -28,6 +28,22 @@ IBKR_PROFILES: tuple[TradingProfile, ...] = (
         notes="Reads a local live TWS/Gateway session only. Order placement is not exposed.",
     ),
     TradingProfile(
+        id="ibkr-live-cportal-readonly",
+        connector="ibkr",
+        label="IBKR Live · Client Portal Gateway Read-Only",
+        environment="live",
+        transport="broker_sdk",
+        capabilities=("account.read", "positions.read"),
+        readonly=True,
+        config={"profile": "live-readonly"},
+        notes=(
+            "Reads a live IBKR account over the Client Portal Web API, through the "
+            "operator's own gateway (browser login, no credentials here). Quotes, "
+            "history and any order path are not exposed. Sessions expire daily; a "
+            "read then reports a re-login error rather than failing the turn."
+        ),
+    ),
+    TradingProfile(
         id="ibkr-live-official-mcp-readonly",
         connector="ibkr",
         label="IBKR Live · Official MCP Read-Only",

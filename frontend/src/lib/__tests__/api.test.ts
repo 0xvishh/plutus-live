@@ -156,3 +156,39 @@ describe("api request helper", () => {
     } satisfies Partial<ApiError>);
   });
 });
+
+describe("listSessions title prefix", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => ""),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  async function capturedUrl(prefix?: string): Promise<string> {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response("[]", { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { api } = await loadApiModule();
+    await api.listSessions(prefix);
+    return String(fetchMock.mock.calls[0][0]);
+  }
+
+  it("omits the query entirely when no prefix is given", async () => {
+    expect(await capturedUrl()).toMatch(/\/sessions$/);
+  });
+
+  it("sends the prefix so the server filters before its row limit", async () => {
+    // Filtering client-side is what broke: 50 newer chats hid the last scan.
+    expect(await capturedUrl("scheduled-research:")).toContain(
+      "/sessions?title_prefix=scheduled-research%3A",
+    );
+  });
+});

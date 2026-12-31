@@ -112,6 +112,12 @@ class PortfolioRiskXrayTool(BaseTool):
             end_date=end_date,
             source=source,
             interval=interval,
+            # Risk statistics need every consecutive bar. The default cap is 250
+            # rows and the default 365-day window is ~251 trading days -- one
+            # over -- so `cap_rows` swapped the record list for a truncation
+            # envelope and every close was silently skipped. Zero successful
+            # runs in a week of logs, always "no close prices returned".
+            max_rows=0,
         )
         closes = self._closes_frame(raw, symbols)
         unresolved = raw.get("_unresolved") if isinstance(raw, Mapping) else None

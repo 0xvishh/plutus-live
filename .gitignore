@@ -65,9 +65,15 @@ data/parquet/
 data/backup/
 
 # Internal docs (plans, specs)
-docs/
+# Excludes children individually (docs/*), not the docs/ directory itself —
+# git can't re-include a path whose ANCESTOR directory is excluded, so
+# excluding "docs/" outright would make the negation below a no-op.
+/docs/*
 !wiki/docs/
 !wiki/docs/**
+# plutus-live: our own specs/plans ARE tracked (brainstorming/writing-plans convention)
+!/docs/superpowers/
+!/docs/superpowers/**
 docs/screenshots/agent-run.png
 docs/screenshots/boot.png
 data/minutes/

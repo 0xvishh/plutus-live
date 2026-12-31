@@ -1,6 +1,6 @@
 import i18n from '@/i18n';
 import { memo, useCallback, useState } from "react";
-import { ShieldCheck, ShieldAlert, Wallet, OctagonX, SlidersHorizontal, Check, X, Loader2 } from "lucide-react";
+import { ShieldCheck, ShieldAlert, Wallet, OctagonX, SlidersHorizontal, Check, X, Loader2 } from "@/lib/icons";
 import { toast } from "sonner";
 import { api, type MandateProfile, type MandateProposal } from "@/lib/api";
 import { AgentAvatar } from "./AgentAvatar";

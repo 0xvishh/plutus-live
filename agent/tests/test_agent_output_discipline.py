@@ -81,11 +81,16 @@ class TestOutputPrinciplesArePresent:
         assert "never invent a ticker" in prompt
         assert "never let recalled memory overwrite a value a tool" in prompt
 
-    def test_principle_four_is_analysis_not_advice(self) -> None:
+    def test_principle_four_requires_a_call_but_forbids_sizing(self) -> None:
+        """The reader asked which way the evidence points; refusing to say
+        costs them the one thing they came for. What stays forbidden is advice
+        keyed to their own money -- position sizes and allocations."""
         prompt = _rendered_prompt()
 
-        assert "Analysis, not advice." in prompt
-        assert "Do not tell the user what to buy, sell, or hold" in prompt
+        assert "A call, not a portfolio instruction." in prompt
+        assert "buy, short, or avoid" in prompt
+        assert "not do is prescribe position sizes" in prompt
+        assert "Do not tell the user what to buy, sell, or hold" not in prompt
 
     def test_principle_five_stops_when_enough_evidence(self) -> None:
         prompt = _rendered_prompt()
@@ -468,7 +473,7 @@ class TestTheSemanticPrinciplesStayInThePrompt:
             "Every number points at a tool.",
             "Every data point carries its as-of.",
             "What the tools did not return, you do not supply.",
-            "Analysis, not advice.",
+            "A call, not a portfolio instruction.",
             "Refuse out loud, never silently.",
         ):
             assert principle in prompt

@@ -2,6 +2,10 @@ import { safeGet, safeRemove, safeSet } from "@/lib/storage";
 
 const STORAGE_KEY = "vibe_trading_api_auth_key";
 
+// Must match src/lib/api.ts — the SSE ticket is an authenticated POST and has
+// to reach the same origin the rest of the API calls do.
+const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
+
 export function getApiAuthKey(): string {
   return safeGet(STORAGE_KEY) || "";
 }
@@ -36,7 +40,7 @@ export function authHeaders(): Record<string, string> {
 export async function withAuthTicket(url: string): Promise<string> {
   const key = getApiAuthKey();
   if (!key) return url;
-  const res = await fetch("/auth/sse-ticket", {
+  const res = await fetch(`${BASE}/auth/sse-ticket`, {
     method: "POST",
     headers: authHeaders(),
   });

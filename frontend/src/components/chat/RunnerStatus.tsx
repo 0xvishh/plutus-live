@@ -11,7 +11,7 @@ import {
   CircleDot,
   CircleSlash,
   OctagonX,
-} from "lucide-react";
+} from "@/lib/icons";
 import { toast } from "sonner";
 import {
   api,

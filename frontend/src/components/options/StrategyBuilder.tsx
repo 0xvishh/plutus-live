@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import {
   buildPayoffRequest,
@@ -19,7 +19,8 @@ interface Props {
 }
 
 const INPUT_CLS =
-  "w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-primary/40";
+  "w-full rounded-md border border-border/60 bg-background px-1.5 py-1.5 text-[13px] outline-none " +
+  "focus:ring-2 focus:ring-primary/40 sm:px-2 sm:text-sm";
 
 export function StrategyBuilder({
   legs,
@@ -85,8 +86,8 @@ export function StrategyBuilder({
         <span className="text-xs font-medium text-muted-foreground">{t("options.builder.legs")}</span>
         <span className="text-[10px] text-muted-foreground/70">{t("options.builder.qtyHint")}</span>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
+      <div className="overflow-x-auto [&_select:not([multiple]):not([size])]:[background-position:right_0.3rem_center] [&_select:not([multiple]):not([size])]:pe-5">
+        <table className="w-full table-fixed text-sm">
           <thead>
             <tr className="text-xs text-muted-foreground">
               <th className="pb-1.5 pe-2 font-medium text-start">{t("options.builder.type")}</th>
@@ -103,7 +104,7 @@ export function StrategyBuilder({
                   <select
                     value={leg.option_type}
                     onChange={(e) => updateLeg(i, { option_type: e.target.value as OptionLeg["option_type"] })}
-                    className={cn(INPUT_CLS, "min-w-20")}
+                    className={cn(INPUT_CLS, "sm:min-w-20")}
                     aria-label={`${t("options.builder.type")} ${i + 1}`}
                   >
                     <option value="call">{t("options.builder.call")}</option>
@@ -117,7 +118,7 @@ export function StrategyBuilder({
                     step="any"
                     value={Number.isFinite(leg.strike) ? leg.strike : ""}
                     onChange={(e) => updateLeg(i, { strike: parseFloat(e.target.value) })}
-                    className={cn(INPUT_CLS, "min-w-20 tabular-nums")}
+                    className={cn(INPUT_CLS, "tabular-nums sm:min-w-20")}
                     aria-label={`${t("options.builder.strike")} ${i + 1}`}
                   />
                 </td>
@@ -127,7 +128,7 @@ export function StrategyBuilder({
                     step={1}
                     value={Number.isFinite(leg.qty) ? leg.qty : ""}
                     onChange={(e) => updateLeg(i, { qty: parseInt(e.target.value, 10) })}
-                    className={cn(INPUT_CLS, "min-w-16 tabular-nums")}
+                    className={cn(INPUT_CLS, "tabular-nums sm:min-w-16")}
                     aria-label={`${t("options.builder.qty")} ${i + 1}`}
                   />
                 </td>
@@ -143,7 +144,7 @@ export function StrategyBuilder({
                         premium: e.target.value === "" ? undefined : parseFloat(e.target.value),
                       })
                     }
-                    className={cn(INPUT_CLS, "min-w-20 tabular-nums")}
+                    className={cn(INPUT_CLS, "tabular-nums sm:min-w-20")}
                     aria-label={`${t("options.builder.premium")} ${i + 1}`}
                     title={t("options.builder.premiumHint")}
                   />
@@ -168,12 +169,12 @@ export function StrategyBuilder({
         <button
           type="button"
           onClick={addLeg}
-          className="flex items-center gap-1 rounded-md border border-dashed border-muted-foreground/40 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-dashed border-muted-foreground/40 px-3.5 py-2 text-xs text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
         >
           <Plus className="h-3 w-3" />
           {t("options.builder.addLeg")}
         </button>
-        <span className="text-[10px] text-muted-foreground/70">{t("options.builder.premiumHint")}</span>
+        <span className="min-w-0 text-[11px] leading-snug text-muted-foreground/70">{t("options.builder.premiumHint")}</span>
       </div>
 
       {/* Parameters */}

@@ -2,15 +2,40 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover lets the page paint under the Dynamic Island and the
+         home indicator, which is also what makes env(safe-area-inset-*) report
+         non-zero. Every element that would otherwise land under the island pads
+         itself with those insets. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <title>Vibe-Trading — vibe trading with your professional financial agent team</title>
+    <title>Vish</title>
+    <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/favicon-180.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+
+    <!-- Home-screen webapp: no Safari chrome, translucent status bar so the
+         app's own background runs edge to edge behind the island. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Vish" />
+    <!-- Matches --background and the manifest's theme_color. Without it the
+         browser and the standalone shell pick their own tint for the chrome
+         around the page, which is how the top band ended up a different
+         colour from the app it framed. -->
+    <meta name="theme-color" content="#ffffff" />
     <link rel="preload" href="/fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/inter-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
     <style>
-      html { background-color: hsl(220 20% 98%); }
-      html.dark { background-color: hsl(220 20% 5%); }
+      /* Painted before the stylesheet loads, so it must match --background
+         exactly. It was a warm off-white (48 24% 96%) left from an earlier
+         palette, and with viewport-fit=cover the status-bar region shows the
+         HTML background rather than body's — so a standalone install rendered
+         a visibly different band across the top of every screen. */
+      html { background-color: #ffffff; }
+      html.dark { background-color: hsl(48 10% 8%); }
 
       @font-face {
         font-family: "Inter";
@@ -139,7 +164,7 @@
       }
     </style>
     <script src="/theme-boot.js"></script>
-    <meta name="description" content="Vibe-Trading — vibe trading with your professional financial agent team. Natural-language finance research, backtesting, swarm workflows, document reading, and multi-market analysis." />
+    <meta name="description" content="Vish — a live quant research agent. Scans the S&amp;P 500, runs your signals, reads your portfolio, and screens every idea through a trading-psychology bias check." />
   </head>
   <body class="min-h-screen bg-background text-foreground antialiased">
     <div id="root"></div>

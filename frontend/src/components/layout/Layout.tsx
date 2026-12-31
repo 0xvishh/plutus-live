@@ -1,15 +1,20 @@
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useSearchParams } from "react-router";
-import { Activity, BarChart3, Bot, CalendarClock, CandlestickChart, Check, ChevronDown, FileText, Languages, Moon, Sun, Plus, Trash2, Pencil, MessageSquare, ChevronsLeft, ChevronsRight, Settings, Layers, Loader2 } from "lucide-react";
+import { AppleStocks, CalendarClock, CandlestickChart, FileText, Horse, Loader2, Menu, MoreHorizontal, NotebookPen, PanelLeft, Pencil, PiggyBank, Search, SquarePen, Trash2, X } from "@/lib/icons";
 import { cn } from "@/lib/utils";
-import { useDarkMode } from "@/hooks/useDarkMode";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { api, type SessionItem } from "@/lib/api";
 import { safeGet, safeSet } from "@/lib/storage";
 import { useAgentStore } from "@/stores/agent";
 import { BrandMark } from "@/components/common/BrandMark";
-import { ConnectionBanner } from "@/components/layout/ConnectionBanner";
-import { SUPPORTED_LANGUAGES } from "@/i18n";
+import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 
 // APP_VERSION is sourced from i18n locale files (app.version key) to keep a
 // single source of truth across the footer and every localised README.
@@ -17,29 +22,55 @@ import { SUPPORTED_LANGUAGES } from "@/i18n";
 export function Layout() {
   const { t } = useTranslation();
 
-  // "/" is the product (chat); marketing moved to /about. The Agent entry
-  // matches both "/" and legacy "/agent" deep links.
-  const NAV = [
-    { to: "/", icon: Bot, label: t('layout.agent') },
-    { to: "/runtime", icon: Activity, label: t('layout.runtime') },
+  // The nav is Plutus's actual job, not the upstream framework's feature list.
+  //
+  // Removed deliberately:
+  //   /runtime  — "Live / Paper Runtime Status" is about order-execution
+  //               runners. This product never executes a trade, so the page
+  //               advertises a capability that does not and will not exist.
+  //   /settings — the deployment is configured on the VPS (env + systemd),
+  //               so an in-app settings page is a second, weaker source of
+  //               truth for values the operator already sets over SSH.
+  //   /correlation — still routed and reachable by URL, just not daily enough
+  //               to earn permanent space in the chrome.
+  //
+  // The daily loop is top-level; everything opened less than daily lives
+  // behind the "More" disclosure below it (ChatGPT's own shape). Grouping by
+  // frequency-of-use beats grouping by feature category.
+  // No "Agent" entry: it pointed at the same chat surface "New chat" opens,
+  // so the nav listed one destination twice. Both / and /agent still route.
+  const NAV_PRIMARY = [
+    { to: "/signal-scan", icon: AppleStocks, label: t('layout.signalScan', { defaultValue: 'Signal Scan' }) },
+    { to: "/portfolio", icon: PiggyBank, label: t('layout.portfolio', { defaultValue: 'Portfolio' }) },
+    { to: "/journal", icon: NotebookPen, label: t('layout.journal', { defaultValue: 'Journal' }) },
+  ];
+  const NAV_EXPLORE = [
+    { to: "/alpha-zoo", icon: Horse, label: t('layout.alphaZoo') },
+    { to: "/options", icon: CandlestickChart, label: t('layout.optionsLab') },
     { to: "/scheduled", icon: CalendarClock, label: t('layout.scheduled') },
     { to: "/reports", icon: FileText, label: t('layout.reports') },
-    { to: "/alpha-zoo", icon: Layers, label: t('layout.alphaZoo') },
-    { to: "/options", icon: CandlestickChart, label: t('layout.optionsLab') },
-    { to: "/settings", icon: Settings, label: t('layout.settings') },
-    { to: "/correlation", icon: BarChart3, label: t('layout.correlation') },
   ];
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
-  const { dark, toggle } = useDarkMode();
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
-  const sseStatus = useAgentStore(s => s.sseStatus);
-  const sseRetryAttempt = useAgentStore(s => s.sseRetryAttempt);
+  const streamingSessionId = useAgentStore(s => s.streamingSessionId);
   const [collapsed, setCollapsed] = useState(() => safeGet("qa-sidebar") === "collapsed");
+  // Off-canvas drawer state (below `lg`). At `lg` and up the sidebar is
+  // always in-flow (see the `lg:` overrides on the <aside> below), so this
+  // flag is only ever flipped true by the mobile hamburger button.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  // "More" is collapsed by default — the four items behind it are not daily.
+  const [moreOpen, setMoreOpen] = useState(false);
+  // The search icon in the top row is honest: it filters Recents in place
+  // rather than opening a modal nothing behind it could serve.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const asideRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const { pull, refreshing } = usePullToRefresh(mainRef, () => window.location.reload());
 
   const activeSessionId = searchParams.get("session");
-  const streamingSessionId = useAgentStore(s => s.streamingSessionId);
 
   useEffect(() => {
     safeSet("qa-sidebar", collapsed ? "collapsed" : "expanded");
@@ -53,6 +84,47 @@ export function Layout() {
     window.addEventListener("storage", syncSidebarPreference);
     return () => window.removeEventListener("storage", syncSidebarPreference);
   }, []);
+
+  // Escape closes the drawer; Tab is trapped inside it while open (same
+  // hand-rolled pattern as ConfirmDialog's focus trap — no dependency
+  // pulled in for a single off-canvas panel).
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    asideRef.current?.querySelector<HTMLElement>('a[href], button:not([disabled])')?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDrawerOpen(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const aside = asideRef.current;
+      if (!aside) return;
+      const focusable = Array.from(aside.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ));
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !aside.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !aside.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = "";
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    };
+  }, [drawerOpen]);
 
   const loadSessions = () => {
     api.listSessions()
@@ -75,6 +147,7 @@ export function Layout() {
   }, []);
 
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [menuTarget, setMenuTarget] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
 
@@ -95,364 +168,405 @@ export function Layout() {
     setRenameTarget(null);
   };
 
+  // Nothing renders connection state any more. `useSSE` retries forever with
+  // a 250ms first attempt backing off to 30s, so a dropped stream always
+  // recovers on its own — a banner could only report a condition the app was
+  // already fixing, and every ambient notice about it was interruption
+  // without a decision attached. A genuine outage surfaces where it actually
+  // blocks the user: the send that fails, with its own error.
+  const visibleSessions = query.trim()
+    ? sessions.filter((s) => (s.title || s.session_id).toLowerCase().includes(query.trim().toLowerCase()))
+    : sessions;
+
   return (
-    <div className="flex h-screen bg-background rtl:flex-row-reverse">
+    // dvh, not vh: on iOS `100vh` is the tallest the viewport ever gets, so the
+    // composer sits under the URL bar until you scroll. dvh tracks the real one.
+    <div className="flex h-[100dvh] overflow-hidden bg-background rtl:flex-row-reverse">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-[70] focus:rounded-md focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-primary/40"
+        className="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-[70] focus:rounded-md focus:border focus:border-border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
       >
         {t('layout.skipToMain', { defaultValue: 'Skip to main content' })}
       </a>
-      {/* Sidebar */}
+
+      {/* Scrim — mobile drawer only. Tapping it closes the drawer. */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-foreground/40 lg:hidden"
+          onClick={() => setDrawerOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Sidebar. Below `lg` this is a fixed off-canvas drawer (translated
+          off/on screen by `drawerOpen`); at `lg` and up it's the persistent,
+          collapsible panel. A single click-delegation handler closes the
+          drawer whenever any link inside is followed — covers every nav
+          item, the session list, "New Chat", and "About" without wiring an
+          onClick onto each one individually. */}
       <aside
-        aria-label={t('layout.sidebar', { defaultValue: 'Vibe-Trading sidebar' })}
+        id="app-sidebar"
+        ref={asideRef}
+        aria-label={t('layout.sidebar', { defaultValue: 'Vish sidebar' })}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("a")) setDrawerOpen(false);
+        }}
         className={cn(
-          "max-md:w-12 border-e border-border/60 bg-card flex flex-col shrink-0 transition-all duration-200 overflow-visible",
-          collapsed ? "w-12" : "w-64"
+          "fixed inset-y-0 start-0 z-50 flex w-72 max-w-[85vw] flex-col overflow-visible border-e border-border/70 bg-sidebar transition-transform duration-200 ease-out",
+          // Drawer spans the full screen height, island included, so it pads
+          // itself top and bottom. At lg it is in-flow and the insets are 0.
+          "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]",
+          "lg:static lg:z-auto lg:max-w-none lg:translate-x-0 lg:pt-0 lg:pb-0",
+          collapsed ? "lg:w-14" : "lg:w-64",
+          drawerOpen ? "translate-x-0" : "-translate-x-full rtl:translate-x-full",
         )}
       >
-        {/* Brand */}
-        <div className={cn("border-b border-border/60", collapsed ? "p-2 flex justify-center" : "p-4 max-md:p-2 max-md:flex max-md:justify-center")}>
+        {/* Top row: brand on the leading edge, then search and the panel
+            toggle at the trailing end — the same shape the mobile drawer
+            uses, where the toggle is replaced by a close X. No border
+            beneath it; the sidebar's own tint separates it from the canvas. */}
+        <div className={cn("flex items-center gap-1 p-3 pb-2", collapsed && "lg:flex-col lg:gap-1 lg:p-2")}>
           <Link
             to="/"
-            aria-label="Vibe-Trading"
-            className={cn("flex items-center", collapsed ? "justify-center" : "gap-2 max-md:justify-center")}
+            aria-label="Vish"
+            className={cn("flex flex-1 items-center gap-2 rounded-lg px-1 py-1", collapsed && "lg:flex-none lg:gap-0 lg:px-0")}
           >
-            <BrandMark className="h-6 w-6 shrink-0" />
-            {!collapsed && (
-              <span className="text-[15px] font-semibold tracking-tight max-md:hidden">Vibe-Trading</span>
-            )}
+            <BrandMark className="h-[22px] w-[22px] shrink-0 text-foreground" />
+            <span className={cn("text-[15px] font-medium tracking-[-0.01em] text-foreground", collapsed && "lg:hidden")}>Vish</span>
           </Link>
+          <button
+            type="button"
+            onClick={() => { setSearchOpen((v) => !v); if (searchOpen) setQuery(""); }}
+            aria-expanded={searchOpen}
+            aria-label={t('layout.search', { defaultValue: 'Search chats' })}
+            title={t('layout.search', { defaultValue: 'Search chats' })}
+            className={cn(
+              "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground lg:h-8 lg:w-8",
+              collapsed && "lg:hidden",
+            )}
+          >
+            <Search className="h-[18px] w-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-label={collapsed ? t('layout.expand') : t('layout.collapse')}
+            title={collapsed ? t('layout.expand') : t('layout.collapse')}
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground lg:inline-flex"
+          >
+            <PanelLeft className="h-[18px] w-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(false)}
+            aria-label={t('layout.closeMenu', { defaultValue: 'Close menu' })}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground lg:hidden"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
         </div>
 
-        {/* Nav */}
+        {/* Nav. Selection is a neutral grey wash, never a tint — nothing in
+            the chrome should compete with the content for attention.
+            "New chat" leads, then the daily loop, then a "More" disclosure
+            holding the four surfaces that are not opened every day. */}
         <nav
           aria-label={t('layout.mainNavigation', { defaultValue: 'Main navigation' })}
-          className={cn("space-y-0.5", collapsed ? "p-1" : "p-2 max-md:p-1")}
+          className={cn("px-2", collapsed && "lg:px-1.5")}
         >
-          {NAV.map(({ to, icon: Icon, label }) => {
-            const text = label;
-            return (
-              <Link
-                key={to}
-                to={to}
-                aria-label={text}
-                className={cn(
-                  "flex items-center rounded-md text-[13px] transition-colors",
-                  collapsed ? "justify-center px-2 py-1.5" : "gap-3 px-3 py-1.5 max-md:justify-center max-md:px-2",
-                  (to === "/" ? pathname === "/" || pathname.startsWith("/agent") : pathname.startsWith(to))
-                    ? "bg-primary/10 text-primary font-medium"
-                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                )}
-                title={collapsed ? text : undefined}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {!collapsed && <span className="max-md:hidden">{text}</span>}
-              </Link>
-            );
-          })}
+          <div className="space-y-px">
+            {/* Never renders active: it is an action (start a chat), not a
+                destination, even though it navigates to /agent. */}
+            <Link
+              to="/agent"
+              aria-label={t('layout.newChat')}
+              title={t('layout.newChat')}
+              className={cn(
+                "flex items-center gap-2.5 rounded-lg px-2.5 text-[14px] text-body transition-colors duration-100 hover:bg-black/[0.04] hover:text-foreground max-lg:min-h-11 lg:py-[7px]",
+                collapsed && "lg:justify-center lg:gap-0 lg:px-2",
+              )}
+            >
+              <SquarePen className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+              <span className={cn(collapsed && "lg:hidden")}>{t('layout.newChat')}</span>
+            </Link>
+            {NAV_PRIMARY.map(({ to, icon: Icon, label }) => {
+              const active = pathname.startsWith(to);
+              return (
+                <Link
+                  key={to}
+                  to={to}
+                  aria-label={label}
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-lg px-2.5 text-[14px] transition-colors duration-100 max-lg:min-h-11 lg:py-[7px]",
+                    collapsed && "lg:justify-center lg:gap-0 lg:px-2",
+                    active
+                      ? "bg-black/[0.06] font-medium text-foreground"
+                      : "text-body hover:bg-black/[0.04] hover:text-foreground"
+                  )}
+                  title={collapsed ? label : undefined}
+                >
+                  <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                  <span className={cn(collapsed && "lg:hidden")}>{label}</span>
+                </Link>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setMoreOpen((v) => !v)}
+              aria-expanded={moreOpen}
+              aria-controls="nav-more"
+              title={t('layout.more', { defaultValue: 'More' })}
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-lg px-2.5 text-[14px] text-body transition-colors duration-100 hover:bg-black/[0.04] hover:text-foreground max-lg:min-h-11 lg:py-[7px]",
+                collapsed && "lg:justify-center lg:gap-0 lg:px-2",
+              )}
+            >
+              <MoreHorizontal className="h-[18px] w-[18px] shrink-0" />
+              <span className={cn(collapsed && "lg:hidden")}>{t('layout.more', { defaultValue: 'More' })}</span>
+            </button>
+
+            {moreOpen && (
+              <div id="nav-more" className="space-y-px">
+                {NAV_EXPLORE.map(({ to, icon: Icon, label }) => {
+                  const active = pathname.startsWith(to);
+                  return (
+                    <Link
+                      key={to}
+                      to={to}
+                      aria-label={label}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 text-[14px] transition-colors duration-100 max-lg:min-h-11 lg:py-[7px]",
+                        collapsed ? "lg:justify-center lg:gap-0 lg:px-2" : "ps-8",
+                        active
+                          ? "bg-black/[0.06] font-medium text-foreground"
+                          : "text-body hover:bg-black/[0.04] hover:text-foreground"
+                      )}
+                      title={collapsed ? label : undefined}
+                    >
+                      <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                      <span className={cn(collapsed && "lg:hidden")}>{label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </nav>
 
-        {/* Sessions — hidden when collapsed */}
-        {!collapsed && (
-          <div className="flex-1 overflow-auto border-t border-border/60 mt-2 flex flex-col max-md:hidden">
-            <div className="flex items-center justify-between px-4 py-2">
-              <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                <MessageSquare className="h-3.5 w-3.5" />
-                {t('layout.sessions')}
-              </span>
-              <Link
-                to="/agent"
-                aria-label={t('layout.newChat')}
-                className="flex items-center gap-1 p-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                title={t('layout.newChat')}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
+        {/* Sessions. Always rendered (the mobile drawer always shows the
+            full list — the icon-only rail is a desktop-only affordance),
+            hidden via CSS only when collapsed at `lg`+. */}
+        <div className={cn("mt-5 flex flex-1 flex-col overflow-auto pb-2", collapsed && "lg:hidden")}>
+          {searchOpen && (
+            <div className="px-2 pb-2">
+              <input
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Escape") { setSearchOpen(false); setQuery(""); } }}
+                placeholder={t('layout.search', { defaultValue: 'Search chats' })}
+                aria-label={t('layout.search', { defaultValue: 'Search chats' })}
+                className="w-full rounded-lg bg-black/[0.04] px-3 py-2 text-[14px] outline-none transition-colors placeholder:text-muted-foreground focus:bg-black/[0.07] focus:ring-1 focus:ring-inset focus:ring-black/[0.12] max-lg:min-h-11"
+              />
             </div>
-
-            <div className="px-2 pb-2 space-y-0.5 overflow-auto flex-1">
-              {sessionsLoading ? (
-                <div className="space-y-1.5 px-2 py-1">
-                  {[1, 2, 3].map((i) => (
-                    <div key={i} className="h-7 rounded-md bg-muted/50 animate-pulse" />
-                  ))}
-                </div>
-              ) : sessions.length === 0 ? (
-                <p className="px-3 py-2 text-xs text-muted-foreground/60">{t('layout.noSessions')}</p>
-              ) : null}
-              {sessions.map((s) => {
-                const isActive = s.session_id === activeSessionId;
-                const isDeleting = deleteTarget === s.session_id;
-                const isRenaming = renameTarget === s.session_id;
-                return (
-                  <div key={s.session_id} className="group relative flex items-center">
-                    {isRenaming ? (
-                      <input
-                        autoFocus
-                        value={renameValue}
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter") renameSession(s.session_id); if (e.key === "Escape") setRenameTarget(null); }}
-                        onBlur={() => renameSession(s.session_id)}
-                        aria-label={`${t('layout.rename')}: ${s.title || s.session_id}`}
-                        className="flex-1 min-w-0 ps-3 pe-2 py-1.5 rounded-md text-xs border border-primary bg-background outline-none focus:ring-2 focus:ring-primary/40"
-                      />
-                    ) : (
-                      <Link
-                        to={`/agent?session=${s.session_id}`}
-                        className={cn(
-                          "flex-1 min-w-0 ps-3 pe-14 py-1.5 rounded-md text-xs transition-colors truncate block border-s-2",
-                          isActive
-                            ? "border-s-primary bg-primary/10 text-primary font-medium"
-                            : "border-s-transparent text-muted-foreground hover:bg-muted hover:text-foreground"
-                        )}
-                        title={s.title || s.session_id}
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          {streamingSessionId === s.session_id ? (
-                            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
-                          ) : (
-                            // Transparent placeholder keeps titles aligned with
-                            // spinner rows without a meaningless gray dot.
-                            <span className={cn(
-                              "h-1.5 w-1.5 rounded-full shrink-0",
-                              isActive ? "bg-primary/70" : "bg-transparent"
-                            )} />
-                          )}
-                          <span className="min-w-0 truncate">{s.title || s.session_id.slice(0, 16)}</span>
-                        </span>
-                      </Link>
-                    )}
-                    {!isRenaming && isDeleting ? (
-                      <div className="absolute right-0.5 flex items-center gap-0.5">
-                        <button onClick={() => deleteSession(s.session_id)} className="p-1.5 text-danger hover:bg-danger/10 rounded text-[10px] font-medium">{t('layout.confirm')}</button>
-                        <button onClick={() => setDeleteTarget(null)} className="p-1.5 text-muted-foreground hover:bg-muted rounded text-[10px]">{t('layout.cancel')}</button>
-                      </div>
-                    ) : !isRenaming ? (
-                      <div className="absolute right-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center gap-0.5 transition-opacity">
-                        <button
-                          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setRenameTarget(s.session_id); setRenameValue(s.title || ""); }}
-                          className="p-1.5 text-muted-foreground hover:text-foreground rounded"
-                          title={t('layout.rename')}
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
-                        <button
-                          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setDeleteTarget(s.session_id); }}
-                          className="p-1.5 text-muted-foreground hover:text-danger rounded"
-                          title={t('layout.delete')}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Spacer when collapsed */}
-        {collapsed && <div className="flex-1" />}
-
-        {/* Footer */}
-        <div className={cn("mt-auto border-t border-border/60", collapsed ? "p-1 flex flex-col items-center gap-1" : "p-3 space-y-2 max-md:p-1 max-md:flex max-md:flex-col max-md:items-center max-md:gap-1 max-md:space-y-0")}>
-          {collapsed ? (
-            <>
-              <button onClick={toggle} className="p-1.5 text-muted-foreground hover:text-foreground rounded transition-colors" title={dark ? t('layout.light') : t('layout.dark')}>
-                {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              </button>
-              <button onClick={() => setCollapsed(false)} className="p-1.5 text-muted-foreground hover:text-foreground rounded transition-colors" title={t('layout.expand')}>
-                <ChevronsRight className="h-3.5 w-3.5" />
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="flex items-center justify-between max-md:flex-col">
-                <button
-                  onClick={toggle}
-                  className="flex items-center gap-1.5 p-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                  <span className="max-md:hidden">{dark ? t('layout.light') : t('layout.dark')}</span>
-                </button>
-                <div className="flex items-center gap-1 max-md:hidden">
-                  <button
-                    onClick={() => setCollapsed(true)}
-                    className="p-1.5 text-muted-foreground hover:text-foreground rounded transition-colors"
-                    title={t('layout.collapse')}
-                  >
-                    <ChevronsLeft className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-col gap-1 max-md:items-center">
-                <LanguageSwitcher />
-                {/* About is marketing, not a work surface — it lives here by
-                    the version stamp instead of in the primary nav. */}
-                <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground/60 max-md:hidden">
-                  <span>{t('app.version')}</span>
-                  <span aria-hidden="true">·</span>
-                  <Link to="/about" className="transition-colors hover:text-foreground">
-                    {t('layout.about')}
-                  </Link>
-                </div>
-              </div>
-            </>
           )}
+          <div className="px-4 pb-1">
+            <span className="text-[12px] font-medium text-muted-foreground">
+              {t('layout.sessions')}
+            </span>
+          </div>
+
+          <div className="flex-1 space-y-0.5 overflow-auto px-2 pb-2">
+            {sessionsLoading ? (
+              <div className="space-y-1.5 px-2 py-1">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-7 rounded-md bg-muted/50 animate-pulse" />
+                ))}
+              </div>
+            ) : visibleSessions.length === 0 ? (
+              <p className="px-3 py-2 text-caption text-muted-foreground/60">{t('layout.noSessions')}</p>
+            ) : null}
+            {visibleSessions.map((s) => {
+              const isActive = s.session_id === activeSessionId;
+              const isDeleting = deleteTarget === s.session_id;
+              const isRenaming = renameTarget === s.session_id;
+              return (
+                <div key={s.session_id} className="group relative flex items-center">
+                  {isRenaming ? (
+                    <input
+                      autoFocus
+                      value={renameValue}
+                      onChange={(e) => setRenameValue(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") renameSession(s.session_id); if (e.key === "Escape") setRenameTarget(null); }}
+                      onBlur={() => renameSession(s.session_id)}
+                      aria-label={`${t('layout.rename')}: ${s.title || s.session_id}`}
+                      className="min-w-0 flex-1 rounded-md border border-primary bg-background py-1.5 ps-3 pe-2 text-caption outline-none focus:ring-2 focus:ring-primary/40 max-lg:py-3"
+                    />
+                  ) : (
+                    <Link
+                      to={`/agent?session=${s.session_id}`}
+                      className={cn(
+                        // pe reserves room for the rename/delete pair, which is
+                        // two 44px targets on touch and two 24px ones on desktop.
+                        "block flex-1 min-w-0 truncate rounded-lg py-[7px] ps-2.5 pe-14 text-[14px] transition-colors max-lg:py-3 max-lg:pe-24",
+                        isActive
+                          ? "bg-black/[0.06] font-medium text-foreground"
+                          : "text-body hover:bg-black/[0.04] hover:text-foreground"
+                      )}
+                      title={s.title || s.session_id}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {streamingSessionId === s.session_id ? (
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
+                        ) : (
+                          // Transparent placeholder keeps titles aligned with
+                          // spinner rows without a meaningless gray dot.
+                          <span className={cn(
+                            "h-1.5 w-1.5 rounded-full shrink-0",
+                            isActive ? "bg-info" : "bg-transparent"
+                          )} />
+                        )}
+                        <span className="min-w-0 truncate">{s.title || s.session_id.slice(0, 16)}</span>
+                      </span>
+                    </Link>
+                  )}
+                  {/* One overflow trigger, not a row of inline buttons.
+                      Confirm/Cancel used to render absolutely on top of the
+                      title, so a long name collided with the words "Cancel"
+                      and both became unreadable. A menu owns its own space
+                      and destructive confirmation happens inside it. */}
+                  {!isRenaming && (
+                    <DropdownMenu
+                      open={menuTarget === s.session_id}
+                      onOpenChange={(open) => {
+                        setMenuTarget(open ? s.session_id : null);
+                        if (!open) setDeleteTarget(null);
+                      }}
+                    >
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                          aria-label={t('layout.sessionOptions', { defaultValue: 'Session options' })}
+                          className={cn(
+                            "absolute end-1 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-all hover:bg-black/[0.06] hover:text-foreground max-lg:h-9 max-lg:w-9",
+                            // Always reachable on touch; hover-revealed on desktop
+                            // but pinned open while its own menu is showing.
+                            "max-lg:opacity-100",
+                            menuTarget === s.session_id
+                              ? "lg:opacity-100"
+                              : "lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100",
+                          )}
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" side="bottom" sideOffset={4} className="w-44">
+                        <DropdownMenuItem
+                          onSelect={(e) => {
+                            e.preventDefault();
+                            setMenuTarget(null);
+                            setRenameTarget(s.session_id);
+                            setRenameValue(s.title || "");
+                          }}
+                        >
+                          <Pencil className="h-4 w-4" />
+                          {t('layout.rename')}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        {isDeleting ? (
+                          <DropdownMenuItem
+                            className="text-danger focus:bg-danger/10 focus:text-danger"
+                            onSelect={(e) => { e.preventDefault(); deleteSession(s.session_id); setMenuTarget(null); }}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            {t('layout.confirm')}
+                          </DropdownMenuItem>
+                        ) : (
+                          <DropdownMenuItem
+                            className="text-danger focus:bg-danger/10 focus:text-danger"
+                            onSelect={(e) => { e.preventDefault(); setDeleteTarget(s.session_id); }}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            {t('layout.delete')}
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
+
+        {/* No footer. The theme toggle, language switcher, version stamp and
+            About link were removed earlier; the Online/Idle/Offline row went
+            with this pass — a status light the operator cannot act on is
+            decoration. The collapse control now lives in the top row. */}
       </aside>
 
-      {/* Main */}
-      <div className="relative flex-1 flex flex-col overflow-hidden">
-        <ConnectionBanner status={sseStatus} retryAttempt={sseRetryAttempt} />
-        <main id="main" className="flex-1 overflow-auto">
+      {/* Right column: mobile top bar + main. The aside is `fixed` (out of
+          flow) below `lg`, so this column naturally takes the full row. */}
+      <div className="relative flex flex-1 flex-col overflow-hidden">
+        {/* Mobile top bar — carries the hamburger + brand once the sidebar
+            becomes an off-canvas drawer and no longer sits in the flow.
+            The status-bar inset is padding, not margin, so the bar's own
+            background fills the strip behind the Dynamic Island instead of
+            leaving a bare band above it. */}
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 bg-background px-3 pt-[env(safe-area-inset-top)] [height:calc(3.5rem+env(safe-area-inset-top))] lg:hidden">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label={t('layout.openMenu', { defaultValue: 'Open menu' })}
+            aria-expanded={drawerOpen}
+            aria-controls="app-sidebar"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+          >
+            <Menu className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <Link to="/" aria-label="Vish" className="flex items-center gap-2">
+            <BrandMark className="h-5 w-5 text-foreground" />
+            <span className="text-title-sm tracking-[-0.02em] text-foreground">Vish</span>
+          </Link>
+          {/* Portal target. Page-level actions (chat export) belong in this bar
+              on mobile, not floating over the transcript — see Agent.tsx. */}
+          <div id="mobile-header-actions" className="ms-auto flex items-center gap-1" />
+        </header>
+
+        <main id="main" ref={mainRef} className="flex-1 overflow-auto">
+          {/* Installed, there is no browser chrome and so no other way to
+              re-fetch. A full reload is what the gesture means here. */}
+          <div
+            aria-hidden={pull === 0}
+            className="pointer-events-none sticky top-0 z-20 flex h-0 items-start justify-center overflow-visible"
+          >
+            <div
+              className={cn(
+                "flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card shadow-sm",
+                pull === 0 && "opacity-0",
+              )}
+              style={{
+                transform: `translateY(${Math.max(pull - 32, 0)}px)`,
+                opacity: pull === 0 ? 0 : Math.min(pull / 72, 1),
+                // No easing mid-drag: the indicator has to track the finger.
+                transition: pull === 0 ? "opacity 150ms ease-out" : "none",
+              }}
+            >
+              <span
+                className="flex"
+                style={refreshing ? undefined : { transform: `rotate(${pull * 3}deg)` }}
+              >
+                <Loader2
+                  className={cn("h-4 w-4 text-muted-foreground", refreshing && "animate-spin")}
+                  aria-hidden="true"
+                />
+              </span>
+            </div>
+          </div>
           <Outlet />
         </main>
       </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Language switcher — dropdown listing every language registered in
-// src/i18n/index.ts. Persists the choice via i18next's localStorage detector
-// and emits the `languageChanged` event handled in the i18n module to flip
-// <html dir/lang> for RTL languages.
-//
-// Positioning: the menu uses `position: fixed` and is placed at
-// `(triggerLeft, triggerTop - gap)`. This bypasses every ancestor's
-// `overflow: hidden/auto/scroll`, stacking contexts, and CSS direction
-// rules, so the dropdown is *always* fully visible regardless of where
-// the trigger sits in the layout or which language is active. We measure
-// the trigger with getBoundingClientRect() and update on resize/scroll.
-// ---------------------------------------------------------------------------
-function LanguageSwitcher() {
-  const { i18n, t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const [menuStyle, setMenuStyle] = useState<{ left: number; bottom: number; minWidth: number } | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onClick = (e: MouseEvent | TouchEvent) => {
-      if (
-        triggerRef.current &&
-        !triggerRef.current.contains(e.target as Node) &&
-        !(e.target as HTMLElement).closest?.("[data-lang-menu]")
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onClick);
-    document.addEventListener("touchstart", onClick, { passive: true });
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onClick);
-      document.removeEventListener("touchstart", onClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  // Recompute the menu's fixed coordinates whenever it opens, or whenever
-  // the viewport changes (resize / scroll / language switch). The menu is
-  // anchored to the trigger's *left edge* and sits *above* the trigger.
-  useEffect(() => {
-    if (!open || !triggerRef.current) return;
-    const place = () => {
-      const r = triggerRef.current?.getBoundingClientRect();
-      if (!r) return;
-      // Anchor: align the menu's right edge with the trigger's right edge,
-      // then clamp to the viewport so the menu never overflows the screen.
-      const menuWidth = 160; // px — approx longest label "العربية" + padding
-      const gap = 4; // mb-1
-      const desiredLeft = r.right - menuWidth;
-      const maxLeft = window.innerWidth - menuWidth - 8;
-      const minLeft = 8;
-      const left = Math.max(minLeft, Math.min(maxLeft, desiredLeft));
-      setMenuStyle({
-        left,
-        // distance from viewport bottom: viewport height − trigger top + gap
-        bottom: window.innerHeight - r.top + gap,
-        minWidth: menuWidth,
-      });
-    };
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open]);
-
-  // i18n.language (singular) is the primary active language. We try an exact
-  // match first against SUPPORTED_LANGUAGES. If that fails (e.g. a regional
-  // variant like "ja-JP"), we fall back to i18n.languages (plural) which
-  // includes both the detected and resolved codes. NOTE: i18n.languages
-  // always contains the fallback language ("en"), so it must NOT be the
-  // primary match — otherwise "en" being first in SUPPORTED_LANGUAGES
-  // would always win and the switcher would never show any other language.
-  const current =
-    SUPPORTED_LANGUAGES.find((l) => l.code === i18n.language) ??
-    SUPPORTED_LANGUAGES.find((l) => i18n.languages?.includes(l.code)) ??
-    SUPPORTED_LANGUAGES[0];
-
-  return (
-    <div>
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-label={t("layout.language")}
-        className="flex items-center gap-1 p-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors max-md:justify-center"
-      >
-        <Languages className="h-3.5 w-3.5 shrink-0" />
-        <span className="whitespace-nowrap max-md:hidden">{current.label}</span>
-        <ChevronDown className={cn("h-3 w-3 shrink-0 transition-transform max-md:hidden", open && "rotate-180")} />
-      </button>
-      {open && menuStyle && (
-        <ul
-          data-lang-menu
-          aria-label="Select language"
-          style={{
-            position: "fixed",
-            left: menuStyle.left,
-            bottom: menuStyle.bottom,
-            minWidth: menuStyle.minWidth,
-            zIndex: 60,
-          }}
-          className="rounded-md border border-border/60 bg-popover shadow-lg ring-1 ring-black/5"
-        >
-          {SUPPORTED_LANGUAGES.map((lang) => {
-            const active = lang.code === current.code;
-            return (
-              <li key={lang.code}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    i18n.changeLanguage(lang.code).catch(console.error);
-                    setOpen(false);
-                  }}
-                  aria-current={active || undefined}
-                  className={cn(
-                    "w-full flex items-center gap-2 px-2.5 py-1.5 text-xs hover:bg-muted hover:text-foreground transition-colors",
-                    active && "text-foreground",
-                  )}
-                >
-                  <span className="flex-1 text-start whitespace-nowrap">{lang.label}</span>
-                  {active && <Check className="h-3 w-3 shrink-0" />}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
     </div>
   );
 }

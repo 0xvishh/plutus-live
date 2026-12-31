@@ -269,6 +269,74 @@ def _parse_dsml_tool_calls(content: Any) -> list[ToolCallRequest]:
     return tool_calls
 
 
+# Providers backed by Google's Gemini models reject a request whose final
+# message is an assistant ("model") turn:
+#
+#   400 INVALID_ARGUMENT - "Requests ending with a model turn are not supported."
+#
+# OpenAI-shaped providers allow it — it reads as "continue your own turn", and
+# the agent loop legitimately produces that state (for example after a tool
+# error, when it re-invokes to let the model recover and summarise). Gemini has
+# no equivalent, so the trailing turn has to be closed with a user turn before
+# the request goes out. Observed in production on
+# vertex/google/gemini-3.6-flash, 22 steps into a Signal Scan.
+_MODEL_TURN_INTOLERANT_PROVIDERS = frozenset({"vertex", "gemini"})
+
+# Neutral and truthful: it asks for exactly what the trailing assistant turn
+# implied, without inventing a user instruction that was never given.
+_CONTINUATION_TURN = "Continue."
+
+
+def _needs_trailing_user_turn(provider: str, messages: List[Dict[str, Any]]) -> bool:
+    """True when this provider will reject the request for ending on a model turn."""
+    if provider.strip().lower() not in _MODEL_TURN_INTOLERANT_PROVIDERS:
+        return False
+    if not messages:
+        return False
+
+    # Look past TRAILING SYSTEM MESSAGES before judging the last turn.
+    #
+    # The loop appends mid-conversation system messages (a content-filter skip
+    # notice, a compaction summary). Gemini has no mid-conversation system
+    # role — the shim hoists them into systemInstruction — so a request ending
+    # [..., assistant, system] still ends, conversationally, on a model turn.
+    #
+    # This was the actual production shape, and the reason two earlier
+    # versions of this guard did not fire: they only inspected messages[-1],
+    # saw "system", and correctly concluded it was not a model turn.
+    #   [system, user, assistant(tc), tool, ..., assistant, system] -> 400
+    tail = list(messages)
+    while tail and str(tail[-1].get("role", "")).lower() == "system":
+        tail.pop()
+    if not tail:
+        return False
+    role = str(tail[-1].get("role", "")).lower()
+    # "tool" is in this set because of what the wire actually does, not what
+    # the OpenAI schema implies. Gemini's native API has only "user" and
+    # "model" roles, and the OpenAI-compatibility shim folds tool results into
+    # the model turn — so a request ending on a tool message is, to Gemini, a
+    # request ending on a model turn, and is rejected with the same 400.
+    #
+    # Confirmed from the production message tail at the moment of failure:
+    #   [... assistant(tool_calls), tool, assistant(tool_calls), tool] -> 400
+    # The first version of this guard only covered "assistant" and therefore
+    # never fired on the shape that was actually breaking.
+    return role in {"assistant", "ai", "model", "tool", "function"}
+
+
+def _close_trailing_model_turn(
+    provider: str, messages: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Append a continuation user turn when the provider demands one.
+
+    Returns the list unchanged (same object) when no fix is needed, so the
+    common path allocates nothing.
+    """
+    if not _needs_trailing_user_turn(provider, messages):
+        return messages
+    return [*messages, {"role": "user", "content": _CONTINUATION_TURN}]
+
+
 class ChatLLM:
     """LLM chat client with function calling support.
 
@@ -309,8 +377,23 @@ class ChatLLM:
         """
         llm = self._llm.bind_tools(tools) if tools else self._llm
         config = {"timeout": timeout} if timeout else {}
+        messages = _close_trailing_model_turn(self._effective_provider(), messages)
         ai_message = llm.invoke(messages, config=config)
         return self._parse_response(ai_message)
+
+
+    def _effective_provider(self) -> str:
+        """Resolve the provider name without assuming __init__ ran.
+
+        The stream error path already reads this from config rather than from
+        ``self`` — tests construct ChatLLM without ``__init__``, so a direct
+        ``self.runtime_snapshot`` access raises AttributeError inside the call
+        path it was meant to protect.
+        """
+        snapshot = getattr(self, "runtime_snapshot", None)
+        if snapshot is not None and getattr(snapshot, "provider", ""):
+            return str(snapshot.provider)
+        return get_env_config().llm.langchain_provider.strip().lower() or "openai"
 
     def stream_chat(
         self,
@@ -343,6 +426,7 @@ class ChatLLM:
         try:
             llm = self._llm.bind_tools(tools) if tools else self._llm
             config = {"timeout": timeout} if timeout else {}
+            messages = _close_trailing_model_turn(self._effective_provider(), messages)
             accumulated = None
             pending_text = ""
             possible_dsml_text = True

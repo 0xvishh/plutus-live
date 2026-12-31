@@ -21,7 +21,12 @@ DEFAULT_MAX_ROWS = 250
 _SOURCE_PATTERNS = [
     (re.compile(r"^local:", re.I), "local"),
     (re.compile(r"^\d{6}\.(SZ|SH|BJ)$", re.I), "tencent"),
-    (re.compile(r"^[A-Z]+\.US$", re.I), "yahoo"),
+    # US tickers are not letters-only. Class shares carry a hyphen (BRK-B,
+    # BF-B) and some carry digits, and a letters-only pattern sent every one
+    # of them past this rule to the ``tushare`` default -- i.e. to China-market
+    # loaders, which resolve none of them. The India and Canada rules below
+    # already allow '&', '.' and '-' for the same reason.
+    (re.compile(r"^[A-Z0-9&.\-]+\.US$", re.I), "yahoo"),
     (re.compile(r"^\d{3,5}\.HK$", re.I), "tencent"),
     # India: NSE (RELIANCE.NS) / BSE (500325.BO). Tickers may carry '&' and '-'
     # (e.g. M&M.NS, BAJAJ-AUTO.NS). Served by Yahoo's public chart endpoint.
@@ -49,10 +54,33 @@ _SOURCE_PATTERNS = [
 
 
 def detect_source(code: str) -> str:
-    """Infer the best loader source for a normalized symbol."""
+    """Infer the best loader source for a normalized symbol.
+
+    When no pattern matches, the symbol's MARKET decides -- not a hardcoded
+    China default. "tushare" as the catch-all meant every bare US ticker
+    ("AAPL", "SPY", "F", "V", "T") started its attempt list on a China
+    A-share loader, and with max_fallback_attempts=5 the us_equity chain was
+    never reached: the most commonly typed spelling of a US stock resolved to
+    nothing at all.
+    """
     for pattern, source in _SOURCE_PATTERNS:
         if pattern.match(code):
             return source
+    try:
+        from backtest.engines._market_hooks import _detect_market
+        from backtest.loaders.registry import FALLBACK_CHAINS
+
+        market = _detect_market(code)
+        # Only override for a POSITIVELY identified market. _detect_market
+        # falls back to "a_share" for anything it cannot place, so treating
+        # that as an answer would change the documented default for genuinely
+        # unknown symbols -- which is what "tushare" below means.
+        if market and market != "a_share":
+            chain = FALLBACK_CHAINS.get(market) or []
+            if chain:
+                return chain[0]
+    except Exception:  # noqa: BLE001 - detection is best-effort; keep the default
+        pass
     return "tushare"
 
 
@@ -156,6 +184,16 @@ def fetch_market_data(
             return fallback_chain_provider(src)
         market_chain = FALLBACK_CHAINS.get(market, [])
         if src in market_chain:
+            return market_chain
+        # The SYMBOL's market wins over the source's chain. detect_source
+        # defaults to "tushare" for anything it does not recognise -- which is
+        # every bare US ticker, "AAPL", "SPY", "F", "V", "T" -- and tushare is
+        # not a member of the us_equity chain, so the scan below used to return
+        # the A-SHARE chain: tushare, tencent, mootdx, eastmoney, baostock.
+        # With max_fallback_attempts=5, yahoo was never reached at all, and the
+        # most commonly typed spelling of a US stock either came back empty or
+        # was answered by a China-market loader.
+        if market_chain:
             return market_chain
         for chain in FALLBACK_CHAINS.values():
             if src in chain:

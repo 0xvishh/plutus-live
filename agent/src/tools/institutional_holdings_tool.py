@@ -1835,7 +1835,16 @@ class InstitutionalHoldingsTool(BaseTool):
             "sec_edgar_13f", "mode": ..., "paging": {...}, "data": {...}}``; on
             failure ``{"ok": false, "error": ...}``.
         """
-        mode = kwargs.get("mode", "manager_holdings")
+        mode = kwargs.get("mode")
+        if not mode:
+            # A supplied ticker names the question: who holds THIS. Defaulting
+            # to manager_holdings turned that into
+            # "mode='manager_holdings' requires 'manager'".
+            mode = (
+                "ticker_holders"
+                if (kwargs.get("ticker") or kwargs.get("cusip"))
+                else "manager_holdings"
+            )
         if not isinstance(mode, str) or mode not in _MODES:
             return _error(f"mode must be one of {list(_MODES)}")
 

@@ -122,6 +122,7 @@ def build_registry(
     from src.tools.autopilot_tool import RunResearchAutopilotTool
     from src.tools.remember_tool import RememberTool
     from src.tools.swarm_tool import SwarmTool
+    from src.agent.tool_routing import FindToolsTool, RunToolTool
 
     goal_tool_classes = {
         StartResearchGoalTool,
@@ -133,7 +134,13 @@ def build_registry(
     # session's research goal, and the LLM never knows the session id.
     session_injected_classes = goal_tool_classes | {RunResearchAutopilotTool}
     registry = ToolRegistry()
+    # The meta-tools dispatch INTO this registry, so they cannot be built by
+    # the generic cls() path -- they are registered at the end, once the
+    # registry they route through exists and is fully wrapped.
+    routing_tool_classes = {FindToolsTool, RunToolTool}
     for cls in _discover_subclasses():
+        if cls in routing_tool_classes:
+            continue
         try:
             if cls.name in _SHELL_TOOL_NAMES and not include_shell_tools:
                 logger.info("Tool %s disabled by shell tool policy", cls.name)
@@ -151,6 +158,13 @@ def build_registry(
                 registry.register(cls())
         except Exception as exc:
             logger.warning("Failed to register tool %s: %s", cls.name, exc)
+
+    # Registered here -- after local discovery, before the MCP block -- because
+    # MCP tools must stay last in registry order (a contract two integration
+    # tests pin). Nothing is lost: find_tools and run_tool resolve against the
+    # registry at CALL time, so they see every MCP tool appended after them.
+    for routing_cls in (FindToolsTool, RunToolTool):
+        registry.register(routing_cls(registry=registry))
 
     if agent_config and agent_config.mcp_servers:
         from src.tools.mcp import build_mcp_tool_wrappers, resolve_mcp_server_tool_name_segments

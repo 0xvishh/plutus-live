@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { memo } from "react";
-import { Clock, Users } from "lucide-react";
+import { Clock, Users } from "@/lib/icons";
 import { SwarmDashboard } from "@/components/chat/SwarmDashboard";
 import {
   localizePreset,
@@ -38,11 +38,11 @@ function LayerStepper({
           aria-label={t("swarm.preparingLayers")}
         />
         <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-          <div className="h-full w-1/3 rounded-full bg-primary animate-[pulse-slide_2s_ease-in-out_infinite]" />
+          <div className="h-full w-1/3 rounded-full bg-info animate-[pulse-slide_2s_ease-in-out_infinite]" />
         </div>
         <span className="inline-flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
           <span
-            className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse"
+            className="h-1.5 w-1.5 rounded-full bg-info animate-pulse"
             aria-hidden="true"
           />
           {t("swarm.preparingLayers")}
@@ -88,16 +88,19 @@ function LayerStepper({
             aria-hidden="true"
             className={[
               "relative h-1.5 min-w-0 overflow-hidden rounded-full transition-colors duration-300",
+              // One blue across the whole stepper: solid where a layer is
+              // finished, a wash under the pulse where it is running, neutral
+              // where it has not started.
               isDone
-                ? "bg-primary"
+                ? "bg-info"
                 : isCurrent
-                  ? "bg-primary/30"
+                  ? "bg-info/30"
                   : "bg-muted",
             ].join(" ")}
             key={index}
           >
             {isActive && isCurrent && (
-              <span className="absolute inset-0 rounded-full bg-primary animate-pulse motion-reduce:animate-none" />
+              <span className="absolute inset-0 rounded-full bg-info animate-pulse motion-reduce:animate-none" />
             )}
           </span>
         );
@@ -115,7 +118,8 @@ function runTone(status: SwarmRunStatus["status"]): string {
     case "cancelled":
       return "text-muted-foreground";
     case "running":
-      return "text-primary";
+      // Was --primary, i.e. body ink — a status word that looked like prose.
+      return "text-info";
     case "pending":
     case "unknown":
     default:
@@ -135,7 +139,7 @@ export const SwarmStatusCard = memo(function SwarmStatusCard({ status }: Props) 
 
   return (
     <div className="flex gap-3">
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-info/10 text-info">
         <Users className="h-4 w-4" />
       </div>
       <div className="min-w-0 flex-1 rounded-lg border bg-background p-3 shadow-sm">

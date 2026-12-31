@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Database, KeyRound, Loader2, MessageSquareMore, Play, RefreshCw, RotateCcw, Save, Server, SlidersHorizontal, Square } from "lucide-react";
+import { Database, KeyRound, Loader2, MessageSquareMore, Play, RefreshCw, RotateCcw, Save, Server, SlidersHorizontal, Square } from "@/lib/icons";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ModelPicker } from "@/components/settings/ModelPicker";
 import { QVerisSettings } from "@/components/settings/QVerisSettings"; // QVERIS-INTEGRATION
 import { api, isAuthRequiredError, type ChannelRuntimeStatus, type DataSourceSettings, type LLMProviderOption, type LLMSettings } from "@/lib/api";
 import { getApiAuthKey, setApiAuthKey } from "@/lib/apiAuth";
+import { PageHeader, PageShell } from "@/components/common/PageHeader";
 
 interface LLMFormState {
   provider: string;
@@ -286,7 +287,7 @@ export function Settings() {
   };
 
   const localApiAccessSection = (
-    <form onSubmit={submitLocalApiKey} className="rounded-lg border bg-card p-5 shadow-sm">
+    <form onSubmit={submitLocalApiKey} className="rounded-lg border bg-card p-4 sm:p-5 shadow-sm">
       <div className="mb-4 space-y-1">
         <div className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-primary" />
@@ -320,15 +321,12 @@ export function Settings() {
 
   if (loading || !form || !settings || !dataSettings) {
     return (
-      <div className="mx-auto max-w-5xl space-y-6 p-6">
-        <div className="space-y-2">
-          <h1 className="text-2xl font-semibold tracking-tight">{t("settings.title")}</h1>
-          <p className="max-w-3xl text-sm text-muted-foreground">{t("settings.subtitle")}</p>
-        </div>
+      <PageShell>
+        <PageHeader title={t("settings.title")} description={t("settings.subtitle")} />
         {!isDesktop && localApiAccessSection}
         {/* QVERIS-INTEGRATION */}
         <QVerisSettings />
-        <div className="flex min-h-32 items-center justify-center rounded-lg border bg-card p-5 text-sm text-muted-foreground">
+        <div className="flex min-h-32 items-center justify-center rounded-lg border bg-card p-4 sm:p-5 text-sm text-muted-foreground">
           {settingsLoadError ? (
             <div className="text-center">
               <div className="font-medium text-foreground">{t("settings.unavailable")}</div>
@@ -341,7 +339,7 @@ export function Settings() {
             </>
           )}
         </div>
-      </div>
+      </PageShell>
     );
   }
 
@@ -368,7 +366,7 @@ export function Settings() {
   const channelBusy = channelRefreshing || channelAction !== null;
 
   const channelsSection = (
-    <section className="rounded-lg border bg-card p-5 shadow-sm">
+    <section className="rounded-lg border bg-card p-4 sm:p-5 shadow-sm">
       <div className="mb-5 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
@@ -475,11 +473,8 @@ export function Settings() {
     </section>
   );
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-6">
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">{t("settings.title")}</h1>
-        <p className="max-w-3xl text-sm text-muted-foreground">{t("settings.subtitle")}</p>
-      </div>
+    <PageShell>
+      <PageHeader title={t("settings.title")} description={t("settings.subtitle")} />
 
       {!isDesktop && localApiAccessSection}
 
@@ -496,7 +491,7 @@ export function Settings() {
       {/* Column ratio matches the QVeris and data-source sections so the
           card seams align down the page. */}
       <form onSubmit={submit} className="grid gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(280px,0.9fr)]">
-        <section className="rounded-lg border bg-card p-5 shadow-sm">
+        <section className="rounded-lg border bg-card p-4 sm:p-5 shadow-sm">
           <div className="mb-5 flex items-center gap-2">
             <Server className="h-4 w-4 text-primary" />
             <h2 className="text-base font-semibold">{t("settings.connection")}</h2>
@@ -614,7 +609,7 @@ export function Settings() {
           </div>
         </section>
 
-        <section className="rounded-lg border bg-card p-5 shadow-sm">
+        <section className="rounded-lg border bg-card p-4 sm:p-5 shadow-sm">
           <div className="mb-5 flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-primary" />
             <h2 className="text-base font-semibold">{t("settings.generation")}</h2>
@@ -695,7 +690,7 @@ export function Settings() {
         </section>
       </form>
 
-      <form onSubmit={submitDataSources} className="rounded-lg border bg-card p-5 shadow-sm">
+      <form onSubmit={submitDataSources} className="rounded-lg border bg-card p-4 sm:p-5 shadow-sm">
         <div className="mb-5 space-y-1">
           <div className="flex items-center gap-2">
             <Database className="h-4 w-4 text-primary" />
@@ -774,6 +769,6 @@ export function Settings() {
           </div>
         </div>
       </form>
-    </div>
+    </PageShell>
   );
 }

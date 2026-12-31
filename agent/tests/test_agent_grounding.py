@@ -14,7 +14,10 @@ from src.agent.grounding import (
     GroundingLedger,
     _infer_currency,
     _infer_venue,
+    _price_field_for_path,
     _scan_symbols,
+    ValidationResult,
+    IdentityRecord,
 )
 from src.agent.loop import AgentLoop, _is_tool_success
 from src.agent.tools import BaseTool, ToolRegistry
@@ -2124,3 +2127,600 @@ def test_in_text_decimal_survives_list_marker_mask(
     ):
         result = ledger.validate_final_answer(draft)
         assert result.valid is True, (draft, result.issues)
+
+
+class TestTheResolverPicksTheListingTheUserMeans:
+    """"What's the situation with walmart stock?" locked a Milan listing.
+
+    `search_symbol("walmart")` resolved to `1WMT.MI` on Borsa Italiana, so
+    `get_stock_news`, `get_market_data`, `get_stock_profile` and
+    `technical_indicators` were all refused as venue rewrites when the model
+    asked for WMT, and the answer collapsed to the fail-closed summary.
+    Run 20260821_181219_68_43a3e7.
+
+    The cause was a string technicality: the Milan listing is named exactly
+    "Walmart", while the NMS primary is "Walmart Inc." — so the foreign line
+    was the ONLY exact name match and won outright, ahead of the candidate
+    carrying Walmart's SEC registrant id.
+    """
+
+    CANDIDATES = [
+        {"symbol": "GJO.US", "name": "STRATS Trust For Wal-Mart Store",
+         "cik": "0001340909", "market": "us", "source": "eastmoney"},
+        {"symbol": "WMT.US", "name": "Walmart Inc.", "cik": "0000104169",
+         "exchange": "NMS", "market": "us", "source": "yahoo"},
+        {"symbol": "WMT.MU", "name": "Walmart Inc.                  R",
+         "exchange": "MUN", "market": "global", "source": "yahoo"},
+        {"symbol": "WMT.MX", "name": "WALMART INC", "exchange": "MEX",
+         "market": "global", "source": "yahoo"},
+        {"symbol": "1WMT.MI", "name": "Walmart", "exchange": "MIL",
+         "market": "global", "source": "yahoo"},
+    ]
+
+    @pytest.mark.parametrize("query", ["walmart", "Walmart Inc", "WMT"])
+    def test_a_us_mega_cap_resolves_to_its_home_listing(self, query: str) -> None:
+        chosen = GroundingLedger._choose_candidate(query, self.CANDIDATES)
+        assert chosen is not None, "left unresolved, so every consumer call stays blocked"
+        assert chosen["symbol"] == "WMT.US"
+
+    def test_a_foreign_only_query_still_resolves(self) -> None:
+        """The US preference is a filter, not a hardcode: with no US candidate
+        on offer the resolver behaves exactly as before."""
+        foreign = [c for c in self.CANDIDATES if c["symbol"] == "1WMT.MI"]
+        assert GroundingLedger._choose_candidate("walmart", foreign)["symbol"] == "1WMT.MI"
+
+    def test_a_genuine_ambiguity_is_still_refused(self) -> None:
+        """The protection the name rule must not cost: where the query really
+        does name two listings, neither is guessed at.
+
+        Alphabet's two share classes are both registrant-corroborated and both
+        named "Alphabet Inc." -- nothing in the evidence separates them, so
+        refusing is the honest answer. Confirmed against the live resolver:
+        `google` and `alphabet` both still return no lock.
+        """
+        rivals = [
+            {"symbol": "GOOG.US", "name": "Alphabet Inc.", "cik": "0001652044", "market": "us"},
+            {"symbol": "GOOGL.US", "name": "Alphabet Inc.", "cik": "0001652044", "market": "us"},
+        ]
+        assert GroundingLedger._choose_candidate("alphabet", rivals) is None
+
+    def test_a_namesake_is_not_an_ambiguity(self) -> None:
+        """A company that merely SHARES A FIRST WORD is not a rival.
+
+        This is what a prefix test cannot do and stripping corporate forms can:
+        "Apple Inc." reduces to `apple` while "Apple Hospitality REIT" reduces
+        to `applehospitalityreit`. Refusing here was a real cost -- the operator
+        asked about Apple and got a disambiguation prompt naming a hotel REIT.
+        """
+        rivals = [
+            {"symbol": "AAPL.US", "name": "Apple Inc.", "cik": "0000320193", "market": "us"},
+            {"symbol": "APLE.US", "name": "Apple Hospitality REIT", "cik": "0001418121", "market": "us"},
+        ]
+        assert GroundingLedger._choose_candidate("apple", rivals)["symbol"] == "AAPL.US"
+
+    @pytest.mark.parametrize(
+        ("query", "expected", "rivals"),
+        [
+            # Eastmoney answers a brand name with every fund carrying it. The
+            # issuer's own listing is the one whose name is JUST the brand once
+            # "Corporation"/"Group"/"Inc" are removed.
+            ("target", "TGT.US", [
+                {"symbol": "TH.US", "name": "Target Hospitality Corp",
+                 "cik": "0001712189", "market": "us"},
+                {"symbol": "TGT.US", "name": "Target Corporation",
+                 "cik": "0000027419", "market": "us"},
+            ]),
+            ("intel", "INTC.US", [
+                {"symbol": "IDN.US", "name": "Intellicheck Inc",
+                 "cik": "0001040896", "market": "us"},
+                {"symbol": "NTLA.US", "name": "Intellia Therapeutics Inc",
+                 "cik": "0001652130", "market": "us"},
+                {"symbol": "INTC.US", "name": "Intel Corporation",
+                 "cik": "0000050863", "market": "us"},
+            ]),
+            ("goldman sachs", "GS.US", [
+                {"symbol": "AAAU.US", "name": "Goldman Sachs Physical Gold ETF",
+                 "cik": "0001708646", "market": "us"},
+                {"symbol": "GSBD.US", "name": "Goldman Sachs BDC Inc",
+                 "cik": "0001572694", "market": "us"},
+                {"symbol": "GS.US", "name": "Goldman Sachs Group, Inc. (The)",
+                 "cik": "0000886982", "market": "us"},
+            ]),
+        ],
+    )
+    def test_the_issuer_wins_over_products_carrying_its_brand(
+        self, query: str, expected: str, rivals: list[dict[str, object]]
+    ) -> None:
+        chosen = GroundingLedger._choose_candidate(query, rivals)
+        assert chosen is not None, "left unresolved, so every consumer call stays blocked"
+        assert chosen["symbol"] == expected
+
+    def test_a_translated_name_still_resolves_by_its_english_one(self) -> None:
+        """Eastmoney names AAPL.US "苹果"; the merge keeps Yahoo's spelling too.
+
+        Without `also_named` the only name on the row was the Chinese one, so
+        an English query could not match the very symbol both sources agreed
+        on.
+        """
+        rivals = [
+            {"symbol": "AAPL.US", "name": "苹果", "also_named": ["Apple Inc."],
+             "cik": "0000320193", "also_from": ["yahoo"], "market": "us"},
+            {"symbol": "AAPL26.US", "name": "Apple Inc Notes 2026", "market": "us"},
+        ]
+        assert GroundingLedger._choose_candidate("apple", rivals)["symbol"] == "AAPL.US"
+
+
+class TestARichAnswerIsNotRejectedFigureByFigure:
+    """"why walmart stock went down?" collapsed to the fail-closed fallback.
+
+    Three drafts were rejected. Every rejected claim was a number a tool in
+    that same run had returned — analyst counts, option strikes, open
+    interest, a revenue line, an analyst target — each compared against WMT's
+    observed quote band and called a conflict, because the price comparison is
+    the only one the ledger had. Run 20260821_181307_65_15c285.
+    """
+
+    @staticmethod
+    def _ledger(tmp_path):
+        ledger = GroundingLedger(run_dir=tmp_path, user_message="why did walmart stock go down?")
+        ledger.ingest_tool_result(
+            tool_name="get_market_data",
+            arguments={"symbol": "WMT.US"},
+            result=json.dumps({
+                "WMT.US": [{"date": "2026-08-21", "open": 104.0, "high": 106.0,
+                            "low": 102.99, "close": 103.5}],
+                "_provenance": {"WMT.US": {"source": "yahoo", "currency": "USD"}},
+            }),
+            call_id="c1", success=True,
+        )
+        ledger.ingest_tool_result(
+            tool_name="get_options_chain",
+            arguments={"symbol": "WMT.US"},
+            result=json.dumps({"symbol": "WMT.US", "analysts": 34, "sell_ratings": 1,
+                               "mean_target": 137.95, "revenue": 36499920315,
+                               "strikes": [100.0, 105.0, 120.0, 130.0],
+                               "put_open_interest": 37964}),
+            call_id="c2", success=True,
+        )
+        return ledger
+
+    @pytest.mark.parametrize("claim", [
+        "**Strong Buy / Buy:** 34 analysts",
+        "**Sell:** 1 analyst",
+        "**Mean Target Price:** $137.95 USD",
+        "Strike (USD): $120.00",
+        "The heaviest Put Open Interest clusters at $105.00 (37964 contracts)",
+        "Reported Value (USD): $36,499,920,315",
+    ])
+    def test_a_figure_a_tool_returned_is_not_a_conflict(self, tmp_path, claim: str) -> None:
+        draft = f"WMT.US analysis (source: yahoo, quoted in USD).\n\n{claim}\n"
+        result = self._ledger(tmp_path).validate_final_answer(draft)
+        assert result.valid, result.issues
+
+    def test_an_invented_quote_is_still_caught(self, tmp_path) -> None:
+        """The protection this must not cost."""
+        draft = "WMT.US (source: yahoo) current price is 366.19 USD.\n"
+        result = self._ledger(tmp_path).validate_final_answer(draft)
+        assert not result.valid
+
+    def test_a_non_price_figure_cannot_license_a_quote(self, tmp_path) -> None:
+        """34 is a real analyst count in this run; it is not a Walmart price."""
+        draft = "WMT.US (source: yahoo) current price is 34 USD.\n"
+        result = self._ledger(tmp_path).validate_final_answer(draft)
+        assert not result.valid
+
+
+class TestAnOptionPremiumIsNotTheUnderlyingsQuote:
+    """The fail-closed answer read "WMT.US: 0.01-135.16 USD".
+
+    `get_options_chain` returns one row per contract, each with a `last_price`
+    -- and that leaf aliases straight onto the underlying's price scale. On run
+    20260821_183306, 104 premia spanning 0.01-66.61 were filed as observed
+    prices for WMT.US alongside a real quote band of 129-135.
+
+    The visible cost is a band no reader can act on. The dangerous cost is that
+    those 104 values sit on the SAME symbol's number line, so a fabricated
+    figure anywhere in the low range can find a match within the contradiction
+    check's tolerance. Excluding them tightens the gate.
+    """
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "data.calls[0].last_price",
+            "data.puts[12].last_price",
+            "data.options[3].price",
+            "data.contracts[7].settle",
+        ],
+    )
+    def test_a_contract_leg_is_not_comparable_price_evidence(self, path: str) -> None:
+        assert _price_field_for_path(path) is None
+
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("data.quote.last_price", "price"),
+            ("data.quote[0].close", "close"),
+            ("close", "close"),
+            ("sma_200", "indicator_level"),
+            ("trailing_stop", "trailing_stop"),
+        ],
+    )
+    def test_the_underlyings_own_quote_is_untouched(
+        self, path: str, expected: str
+    ) -> None:
+        """The exclusion is keyed on the contract container, not on the leaf --
+        a quote that happens to be named `last_price` still counts."""
+        assert _price_field_for_path(path) == expected
+
+
+class TestAQueryThatOnlyMatchesTheTicker:
+    """"What's the situation with google stock?" fired four blocked calls.
+
+    `search_symbol("google")` locked nothing, so `get_market_data`,
+    `get_stock_profile`, `get_stock_news` and `technical_indicators` were each
+    refused in under a tenth of a second until the model re-searched "GOOGL".
+    Name matching could not help: the resolver returns Alphabet as 谷歌-A and
+    谷歌-C, and an English query cannot match a Chinese name.
+    Run 20260821_184941_95_110446.
+    """
+
+    ALPHABET = [
+        {"symbol": "GOOG.US", "name": "谷歌-C", "cik": "0001652044", "market": "us"},
+        {"symbol": "GOOGL.US", "name": "谷歌-A", "cik": "0001652044", "market": "us"},
+        {"symbol": "DEPW.US", "name": "Google DeepMind AI Lab Ecosystem", "market": "us"},
+        {"symbol": "GGLL.US", "name": "Direxion Daily GOOGL Bull 2X", "market": "us"},
+    ]
+
+    @pytest.mark.parametrize("query,expected", [
+        ("google", "GOOGL.US"),   # longest ticker prefix: GOOGL beats GOOG
+        ("googl", "GOOGL.US"),
+        ("goog", "GOOG.US"),      # and the shorter query still takes Class C
+    ])
+    def test_a_ticker_prefix_resolves_when_the_name_cannot(self, query, expected) -> None:
+        chosen = GroundingLedger._choose_candidate(query, self.ALPHABET)
+        assert chosen is not None, "unresolved, so every consumer call stays blocked"
+        assert chosen["symbol"] == expected
+
+    def test_an_uncorroborated_lookalike_cannot_win_on_its_ticker(self) -> None:
+        """"Direxion Daily GOOGL Bull 2X" shares the root and is not Alphabet.
+        Only a CIK-carrying candidate is eligible, so the ETF never competes."""
+        etf_only = [c for c in self.ALPHABET if c["symbol"] in {"GGLL.US", "DEPW.US"}]
+        assert GroundingLedger._choose_candidate("google", etf_only) is None
+
+    def test_a_name_the_ticker_does_not_spell_stays_ambiguous(self) -> None:
+        """"alphabet" prefixes neither ticker; guessing a share class off a
+        name the tickers do not contain would be a coin flip."""
+        assert GroundingLedger._choose_candidate("alphabet", self.ALPHABET) is None
+
+
+class TestAggregatesAreNotSharePrices:
+    """"What's the situation with google stock?" fell back on its fundamentals.
+
+    Three drafts rejected, then the fail-closed summary, on figures like
+    "$445.87B", "$121.68B" and "$4.06 Trillion" — each compared against GOOGL's
+    PER-SHARE range. Worse, `_NUMBER_RE` backtracks on a magnitude suffix: the
+    trailing letter fails its lookahead, so it re-matches the integer part and
+    "445.87B" was read as the number 445. Run 20260821_185937_63_98d717.
+
+    A figure in millions or billions has nothing to compare against in a ledger
+    of quotes, so it is masked rather than scaled — inventing a conversion
+    would only move the error.
+    """
+
+    @pytest.mark.parametrize("text", [
+        "Observed Value: $445.87B USD",
+        "Net cash position of ~$121.68B USD",
+        "Enterprise Value of $4.06 Trillion USD",
+        "Revenue 96.4M",
+        "Free cash flow 72.76BN",
+        "总市值 3.2万亿",
+    ])
+    def test_a_magnitude_suffixed_figure_is_not_a_price_claim(self, text: str) -> None:
+        assert GroundingLedger._numbers_without_dates_or_percent(text) == []
+
+    @pytest.mark.parametrize("text,expected", [
+        ("close 103.84 USD", [103.84]),
+        ("WMT.US current price is 366.19 USD", [366.19]),
+        ("opening price 114.30", [114.30]),
+    ])
+    def test_a_real_quote_still_reaches_the_comparison(self, text, expected) -> None:
+        """The protection this must not cost: an invented per-share figure is
+        still extracted and checked."""
+        assert GroundingLedger._numbers_without_dates_or_percent(text) == expected
+
+
+class TestARejectedDraftKeepsItsAnswer:
+    """The fail-closed path threw away the answer along with the bad figure.
+
+    Asked "what do you think of metals? gold and silver?", the reader got
+    "GLD.US: 358.86-426.48 USD (source: technical_indicators/vish_signal)" and
+    nothing else — a range dump in place of an analysis. Every rejection names
+    the exact claim it refused, so only those lines need to go.
+    Run 20260821_192350_82_71f160.
+    """
+
+    DRAFT = (
+        "## Gold and silver\n\n"
+        "Gold has been the stronger of the two this quarter, and the miners have\n"
+        "lagged the metal itself — a divergence that usually closes one way or the\n"
+        "other rather than persisting. Silver carries more industrial demand, so it\n"
+        "tends to move with manufacturing sentiment rather than with the safe-haven bid.\n\n"
+        "GLD.US closed at 358.86 USD (source: yahoo).\n"
+        "The mean analyst target is 9999.99 USD.\n\n"
+        "On balance the setup favours patience over a new position here.\n"
+    )
+
+    def test_only_the_refused_line_is_dropped(self, tmp_path) -> None:
+        ledger = GroundingLedger(run_dir=tmp_path, user_message="what about gold?")
+        validation = ValidationResult(
+            valid=False,
+            issues=[{"code": "numeric_claim_conflict",
+                     "claim": "The mean analyst target is 9999.99 USD."}],
+        )
+        salvaged = ledger.redact_unverified(self.DRAFT, validation)
+        assert salvaged is not None
+        assert "9999.99" not in salvaged
+        assert "358.86" in salvaged
+        assert "divergence that usually closes" in salvaged
+        assert "could not be checked" in salvaged
+
+    def test_a_draft_with_nothing_left_defers_to_the_fallback(self, tmp_path) -> None:
+        """When the prose IS the bad figure there is no answer to salvage, and
+        the caller must fall through rather than ship an empty page."""
+        ledger = GroundingLedger(run_dir=tmp_path, user_message="what about gold?")
+        thin = "## Gold\n\nThe mean analyst target is 9999.99 USD.\n"
+        validation = ValidationResult(
+            valid=False,
+            issues=[{"code": "numeric_claim_conflict",
+                     "claim": "The mean analyst target is 9999.99 USD."}],
+        )
+        assert ledger.redact_unverified(thin, validation) is None
+
+
+class TestFiguresThatAreNotShareprices:
+    """Each of these rejected a correct answer and cost a redaction.
+
+    Every one is a number that cannot be a per-share quote, compared against
+    one anyway. Collected from live runs on 2026-08-21.
+    """
+
+    @pytest.mark.parametrize("text,why", [
+        ("Daily Change: +$3.12", "a change, not a level"),
+        ("gaining +$4704.90 (+6.50%) in a single session", "a change"),
+        ("Value: $20.82B ($20,822,695,936)", "a market cap spelled out in full"),
+        ("#### Analyst Price Targets (15 Target Opinions Stated)", "a count of people"),
+        ("Consensus estimates among 58 covering analysts", "a count of people"),
+        ("The S&P 500 benchmark ETF (`SPY.US`) gained", "an index name"),
+        ("The Nasdaq 100 benchmark (`QQQ.US`)", "an index name"),
+        ("20.54x EV/Revenue and 26.61x Price/Book", "valuation multiples"),
+        ("Enterprise Value of $4.06 Trillion USD", "an aggregate"),
+    ])
+    def test_it_never_reaches_the_price_comparison(self, text: str, why: str) -> None:
+        assert GroundingLedger._numbers_without_dates_or_percent(text) == [], why
+
+    @pytest.mark.parametrize("text,expected", [
+        ("close 103.84 USD", [103.84]),
+        ("current price is 366.19 USD", [366.19]),
+        ("closed at $77137.10", [77137.10]),
+        ("mean target $304.12", [304.12]),
+        ("opening price 114.30", [114.30]),
+    ])
+    def test_a_real_quote_still_does(self, text, expected) -> None:
+        """The protection none of the masks above may cost."""
+        assert GroundingLedger._numbers_without_dates_or_percent(text) == expected
+
+
+class TestAnAnalystTargetIsNotAQuote:
+    """The consensus target was refused on stock after stock.
+
+    "The average analyst target of $304.12 implies upside from the current
+    close" asserts a TARGET and merely mentions a close, but the clause read as
+    a quote claim so the target was measured against NVDA's price range. The
+    pairing that keeps this honest is exact identity: a target the tools did
+    not return is still refused, label or no label — BRO's answer carried
+    invented targets of $74.50/$85.00/$56.00 against $76.69/$90.00/$60.00.
+    """
+
+    @staticmethod
+    def _ledger(tmp_path):
+        ledger = GroundingLedger(run_dir=tmp_path, user_message="is nvidia overvalued?")
+        ledger.ingest_tool_result(
+            tool_name="get_market_data", arguments={"symbol": "NVDA.US"},
+            result=json.dumps({
+                "NVDA.US": [{"date": "2026-08-21", "open": 213.0, "high": 216.0,
+                             "low": 212.0, "close": 214.72}],
+                "_provenance": {"NVDA.US": {"source": "yahoo", "currency": "USD"}},
+            }), call_id="c1", success=True)
+        ledger.ingest_tool_result(
+            tool_name="get_stock_profile", arguments={"symbol": "NVDA.US"},
+            result=json.dumps({"symbol": "NVDA.US",
+                               "targetMeanPrice": 304.1207, "targetHighPrice": 500.0}),
+            call_id="c2", success=True)
+        return ledger
+
+    def test_a_target_the_tool_returned_survives_the_comparison(self, tmp_path) -> None:
+        draft = (
+            "NVDA.US analysis (source: yahoo, prices in USD).\n\n"
+            "The average analyst target of $304.12 implies upside from the current "
+            "close of $214.72.\n"
+        )
+        result = self._ledger(tmp_path).validate_final_answer(draft)
+        assert result.valid, result.issues
+
+    def test_an_invented_target_is_still_refused(self, tmp_path) -> None:
+        """A label does not make a number true."""
+        draft = (
+            "NVDA.US analysis (source: yahoo, prices in USD).\n\n"
+            "The average analyst target of $74.50 implies downside.\n"
+        )
+        assert not self._ledger(tmp_path).validate_final_answer(draft).valid
+
+
+class TestOneContestedNameDoesNotBlockTheRest:
+    """"what do you think of gold and silver?" made 36 blocked calls.
+
+    The run locked GLD.US, SLV.US, GOLD.US, GC=F and SI=F, then one side-lookup
+    came back contested. `identity_status` lets "conflicting" outrank "locked",
+    so every remaining call was refused and the answer fell back to a list of
+    ranges. Run 20260821_211333_85_c2eee7.
+    """
+
+    @staticmethod
+    def _locked_and_contested(tmp_path):
+        ledger = GroundingLedger(run_dir=tmp_path, user_message="gold and silver?")
+        ledger._identities["explicit:GLD.US"] = IdentityRecord(
+            query="GLD", symbol="GLD.US", status="locked", version=1,
+            source=["yahoo"],
+        )
+        ledger._identities["explicit:silver"] = IdentityRecord(
+            query="silver", symbol=None, status="conflicting", version=1,
+            source=["yahoo", "eastmoney"],
+        )
+        return ledger
+
+    def _authorize(self, ledger, symbol):
+        return ledger.authorize_tool_call(
+            "technical_indicators", {"symbol": symbol},
+            batch_authorized_symbols=ledger.authorized_symbols, call_id="c1",
+            batch_identity_status=ledger.identity_status,
+            batch_tool_sourced_symbols=ledger.tool_sourced_symbols,
+        )
+
+    def test_a_cleanly_locked_name_still_runs(self, tmp_path) -> None:
+        ledger = self._locked_and_contested(tmp_path)
+        assert ledger.identity_status == "conflicting"
+        auth = self._authorize(ledger, "GLD.US")
+        assert auth.allowed, auth.message
+
+    def test_the_contested_name_is_still_blocked(self, tmp_path) -> None:
+        """The protection this must not cost: a contested identity is never in
+        `authorized_symbols`, so it still fails the per-symbol match."""
+        auth = self._authorize(self._locked_and_contested(tmp_path), "SLV.US")
+        assert not auth.allowed
+
+
+class TestPeersDoNotNeedTheirOwnResolverRoundTrip:
+    """A peer comparison was impossible: every peer call was refused.
+
+    Peers are named by the model, not resolved one at a time, so MSFT, ORCL and
+    CRM alongside a locked ADBE all came back `identity_mismatch` — and the
+    answer collapsed to 325 characters of fail-closed summary. A ticker in the
+    SEC's company table is a real registrant, not an invention.
+    """
+
+    @staticmethod
+    def _with_subject(tmp_path, status="locked"):
+        ledger = GroundingLedger(run_dir=tmp_path, user_message="should i buy adobe?")
+        ledger._identities["explicit:ADBE.US"] = IdentityRecord(
+            query="adobe", symbol="ADBE.US", status=status, version=1, source=["sec"],
+        )
+        return ledger
+
+    def _authorize(self, ledger, codes):
+        return ledger.authorize_tool_call(
+            "get_market_data", {"codes": codes},
+            batch_authorized_symbols=ledger.authorized_symbols, call_id="c1",
+            batch_identity_status=ledger.identity_status,
+            batch_tool_sourced_symbols=ledger.tool_sourced_symbols,
+        )
+
+    def test_real_peers_run_beside_the_locked_subject(self, tmp_path) -> None:
+        auth = self._authorize(self._with_subject(tmp_path), ["ADBE.US", "MSFT", "ORCL"])
+        assert auth.allowed, auth.message
+
+    def test_an_invented_ticker_is_still_refused(self, tmp_path) -> None:
+        auth = self._authorize(self._with_subject(tmp_path), ["ADBE.US", "ACME"])
+        assert not auth.allowed
+
+    def test_it_needs_a_locked_subject_first(self, tmp_path) -> None:
+        """Nothing locked means no subject: this must not answer a question
+        about an unlisted company with some other company's quotes."""
+        ledger = GroundingLedger(
+            run_dir=tmp_path, user_message="what price should I buy SpaceX at?"
+        )
+        assert not self._authorize(ledger, ["AAPL.US"]).allowed
+
+
+def test_a_structured_answer_survives_one_bad_figure(tmp_path) -> None:
+    """The range dump kept shipping over answers that should have been kept.
+
+    `redact_unverified` required 200 characters of PROSE, excluding any line
+    starting with "#", "|", "-" or "*" — which in a financial answer is the
+    tables, the bullets and the headings, i.e. almost all of it. So a rich
+    answer with one bad figure failed the "is anything left?" test, redaction
+    returned None, and the reader got the fail-closed summary the redaction was
+    built to prevent. Observed on "whats with walmart?" and "is nvidia
+    overvalued right now?", both of which had fetched their peers fine.
+    """
+    ledger = GroundingLedger(run_dir=tmp_path, user_message="whats with walmart?")
+    draft = (
+        "## Walmart (WMT.US)\n\n"
+        "| Date | Close | Volume |\n|---|---:|---:|\n"
+        "| 2026-08-21 | 103.21 | 30,160,809 |\n"
+        "| 2026-08-20 | 103.84 | 83,493,500 |\n\n"
+        "- Strategy signal: SHORT since 2026-08-20\n"
+        "- Peers: COST, TGT, DG all outperformed over the period\n"
+        "- Consensus: Buy, 34 analysts\n\n"
+        "The mean analyst target is 9999.99 USD.\n"
+    )
+    validation = ValidationResult(
+        valid=False,
+        issues=[{"code": "numeric_claim_conflict",
+                 "claim": "The mean analyst target is 9999.99 USD."}],
+    )
+    salvaged = ledger.redact_unverified(draft, validation)
+
+    assert salvaged is not None, "fell through to the range dump"
+    assert "9999.99" not in salvaged
+    assert "| 2026-08-21 | 103.21 | 30,160,809 |" in salvaged
+    assert "Peers: COST, TGT, DG" in salvaged
+
+
+class TestTheHeadlineCheckJudgesSubstanceNotStyling:
+    """A byte-exact quote test caused the failure it was added to prevent.
+
+    The strategy `headline` must be quoted rather than retold — paraphrased, it
+    turned a 2-bar continuation into a "fresh flip" and swapped the traded
+    close for the Heikin-Ashi one. But requiring the exact bytes rejected
+    answers that HAD quoted it and merely bolded a word or wrapped a line, so
+    the draft went round the correction loop and out to the fail-closed
+    summary. Run 20260822_073026_68_a1e146.
+    """
+
+    HEADLINE = (
+        "NKE.US: SHORT since 2026-08-20 (2 bars) — continuation, not a new "
+        "signal; settled close 45.20 is below the trailing stop 47.65."
+    )
+
+    def _ledger(self, tmp_path):
+        ledger = GroundingLedger(run_dir=tmp_path, user_message="im thinking of buying nike")
+        ledger._collect_strategy_headlines({"signals": [{"headline": self.HEADLINE}]})
+        return ledger
+
+    @pytest.mark.parametrize("restyled", [
+        "**{h}**",                      # bolded
+        "> `{h}`",                      # blockquoted and code-fenced
+        "{h}",                          # untouched
+    ])
+    def test_a_restyled_quote_is_accepted(self, tmp_path, restyled: str) -> None:
+        text = restyled.format(h=self.HEADLINE)
+        assert self._ledger(tmp_path)._validate_strategy_headline(text) == []
+
+    def test_a_hyphen_for_an_em_dash_is_still_the_same_sentence(self, tmp_path) -> None:
+        assert self._ledger(tmp_path)._validate_strategy_headline(
+            self.HEADLINE.replace("—", "-")
+        ) == []
+
+    def test_a_changed_direction_is_not(self, tmp_path) -> None:
+        """The protection this must not cost: restyling is free, rewriting is not."""
+        issues = self._ledger(tmp_path)._validate_strategy_headline(
+            self.HEADLINE.replace("SHORT", "LONG")
+        )
+        assert issues and issues[0]["code"] == "strategy_headline_not_quoted"
+
+    def test_a_retelling_is_not(self, tmp_path) -> None:
+        issues = self._ledger(tmp_path)._validate_strategy_headline(
+            "NKE.US flipped SHORT on 2026-08-20; trailing stop at 47.65 USD."
+        )
+        assert issues and issues[0]["code"] == "strategy_headline_not_quoted"

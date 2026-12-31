@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 import time
+import os
 import urllib.parse
 from pathlib import Path
 from typing import List, Optional
@@ -420,13 +421,47 @@ def _origin_matches_request_host(origin: str, request: Request) -> bool:
     return origin_port == request_port
 
 
+def _configured_browser_origins() -> frozenset[str]:
+    """Origins explicitly trusted to make state-changing browser requests.
+
+    Same allowlist the CORS layer uses. An origin the operator has already
+    trusted for credentialed cross-origin reads is trusted to POST as well —
+    keeping two divergent lists would mean the app can read but not write,
+    which is exactly the state this fixes.
+
+    Read per call rather than cached: the process reads its environment at
+    request time elsewhere in this module, and a stale snapshot here would
+    silently ignore an operator's config change until the next restart.
+    """
+    raw = os.environ.get(_EXTRA_CORS_ORIGINS_ENV, "")
+    configured = os.environ.get("CORS_ORIGINS", "")
+    origins = set()
+    for blob in (raw, configured):
+        for origin in blob.split(","):
+            origin = origin.strip().rstrip("/").lower()
+            if origin:
+                origins.add(origin)
+    return frozenset(origins)
+
+
 def _reject_cross_site_browser_request(request: Request) -> None:
     """Reject unsafe browser requests from untrusted cross-site origins."""
+    origin = request.headers.get("origin")
+    normalized = (origin or "").strip().rstrip("/").lower()
+    # An origin on the operator's explicit allowlist is trusted for unsafe
+    # methods too. Without this, a web UI served from its own domain (the SPA
+    # on clawger.com calling api.clawger.com) is blocked from every POST: the
+    # browser sends Sec-Fetch-Site: cross-site, and the origin never matches
+    # the API host. Reads worked, writes 403'd -- so the app could list a
+    # scheduled run but never start one, and could never mint an SSE ticket,
+    # which surfaced as a permanent "reconnecting" state.
+    if normalized and normalized in _configured_browser_origins():
+        return
+
     sec_fetch_site = request.headers.get("sec-fetch-site", "").lower()
     if sec_fetch_site == "cross-site":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request denied")
 
-    origin = request.headers.get("origin")
     if origin and not (_is_loopback_origin(origin) or _origin_matches_request_host(origin, request)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request denied")
 

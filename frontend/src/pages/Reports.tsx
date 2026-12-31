@@ -11,10 +11,11 @@ import {
   RefreshCw,
   Search,
   XCircle,
-} from "lucide-react";
+} from "@/lib/icons";
 import { api, type RunListItem } from "@/lib/api";
 import { formatMetricVal } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
+import { PageHeader, PageShell } from "@/components/common/PageHeader";
 
 const REPORT_SCAN_LIMIT = 100;
 
@@ -82,19 +83,11 @@ export function Reports() {
   }, [runs, query, statusFilter, startDate, endDate, sortMode]);
 
   return (
-    <div className="min-h-screen p-6 lg:p-8">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-        <section className="flex flex-col gap-4 border-b pb-6 lg:flex-row lg:items-end lg:justify-between">
-          <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium text-muted-foreground">
-              <FileText className="h-3.5 w-3.5" />
-              {t("reports.badge")}
-            </div>
-            <div>
-              <h1 className="text-2xl font-semibold tracking-tight">{t("reports.title")}</h1>
-              <p className="mt-2 max-w-2xl text-sm text-muted-foreground">{t("reports.subtitle")}</p>
-            </div>
-          </div>
+    <PageShell>
+      <PageHeader
+        title={t("reports.title")}
+        description={t("reports.subtitle")}
+        actions={
           <button
             type="button"
             onClick={() => void loadReports("refresh")}
@@ -104,9 +97,10 @@ export function Reports() {
             {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
             {t("reports.refresh")}
           </button>
-        </section>
+        }
+      />
 
-        <section className="grid gap-3 lg:grid-cols-[minmax(220px,1fr)_160px_150px_150px_170px]">
+      <section className="grid gap-3 lg:grid-cols-[minmax(220px,1fr)_160px_150px_150px_170px]">
           <label className="relative block">
             <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
@@ -169,7 +163,7 @@ export function Reports() {
         ) : null}
 
         {!loading && error ? (
-          <section className="rounded-md border border-warning/30 bg-warning/5 p-5">
+          <section className="rounded-md border border-warning/30 bg-warning/5 p-4 sm:p-5">
             <div className="flex items-center gap-2 font-medium text-warning">
               <AlertTriangle className="h-5 w-5" />
               {t("reports.unavailable")}
@@ -195,8 +189,7 @@ export function Reports() {
             ))}
           </section>
         ) : null}
-      </div>
-    </div>
+    </PageShell>
   );
 }
 

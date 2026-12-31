@@ -1,9 +1,9 @@
-"""The five READMEs must agree with the code about how much of everything ships.
+"""The six READMEs must agree with the code about how much of everything ships.
 
 Every number these tests check is one a reader uses to decide whether the
 project does what they need — how many MCP tools they get, how many skills,
 how many backtest engines. They drift silently: a feature lands, the English
-README is updated by hand, and the four translations keep yesterday's count
+README is updated by hand, and the translations keep yesterday's count
 until somebody happens to look. Both counts these tests were written for had
 already drifted this way (``analyze_options_payoff`` was missing from four
 locale tool lists, and the ``investor-lenses`` skill from all five badges).
@@ -20,8 +20,8 @@ something that survives translation:
 * the feature badges, anchored on ``<summary>…<sub>N …</sub></summary>``. The
   enclosing ``<summary>`` matters: a loose ``<sub>`` ("Plus 20+ specialist
   presets") sits among them, and it wraps onto its own line in English but not
-  in the other four, so counting bare ``<sub>`` elements puts the locales out
-  of step with one another.
+  in the other locales, so counting bare ``<sub>`` elements puts the locales
+  out of step with one another.
 
 A badge is asserted to *contain* its expected number rather than to start with
 it, because the word order differs by language — "89 skills across 9
@@ -48,6 +48,7 @@ READMES = (
     "README_ja.md",
     "README_ko.md",
     "README_ar.md",
+    "README_es.md",
 )
 
 # Feature badges in the order they appear in every README. Each entry is the
@@ -63,7 +64,7 @@ BADGE_ORDER = ("skills", "brokers", "presets", "alphas", "engines", "quantlib")
 # The pin is guarded against silent drift by
 # `test_the_pinned_broker_count_matches_the_shipped_connectors`: this constant
 # must equal the number of distinct connectors the profile registry exposes.
-# Without that guard the count tests only prove the five READMEs agree with
+# Without that guard the count tests only prove the six READMEs agree with
 # each other, which they did while all five were uniformly wrong — eToro
 # shipped as the 13th connector and the pin stayed at 12.
 EXPECTED_BROKERS = 13
@@ -420,6 +421,72 @@ def test_every_shipped_connector_appears_in_the_broker_table(name: str) -> None:
     assert not missing, f"{name}: connectors absent from the broker table: {missing}"
 
 
+ALPHA_ZOO_ROW = re.compile(r"^\| \*\*[^*]+\*\* \| (\d+) \|", re.M)
+
+
+def _alpha_zoo_table_counts(text: str) -> list[int]:
+    """Return the per-zoo counts from a README's Alpha Zoo table, in order.
+
+    Args:
+        text: Full README text.
+
+    Returns:
+        The ``N`` column of every ``| **zoo** | N | ... |`` row inside the
+        Alpha Zoo ``<details>`` block. Empty if that locale has no such block.
+    """
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if "<b>Alpha Zoo</b>" in line]
+    if not starts:
+        return []
+    start = starts[0]
+    end = next(i for i in range(start, len(lines)) if lines[i].strip() == "</details>")
+    return [int(n) for n in ALPHA_ZOO_ROW.findall("\n".join(lines[start:end]))]
+
+
+@pytest.mark.parametrize("name", READMES)
+def test_the_alpha_zoo_table_sums_to_the_badge_total(name: str) -> None:
+    """Each locale's per-zoo table must sum to the same total as its badge.
+
+    Only the badge number (e.g. "464 alphas across 6 families") was ever
+    checked by ``test_feature_badges_state_the_real_counts`` -- nothing
+    verified that a locale's own per-zoo table actually added up to it. That
+    gap is exactly how ``README_es.md`` shipped a table missing the
+    ``plutus`` row (summing to 462) directly beneath a correct 464 badge,
+    undetected across three review rounds.
+    """
+    counts = _alpha_zoo_table_counts(_read(name))
+    assert counts, f"{name}: no per-zoo alpha rows found in the Alpha Zoo table"
+    assert sum(counts) == _counts()["alphas"], (
+        f"{name}: per-zoo table rows {counts} sum to {sum(counts)}, "
+        f"code ships {_counts()['alphas']}"
+    )
+
+
+CATEGORY_ROW = re.compile(r"^\| ([^|]+?) \| (\d+) \| `", re.M)
+
+
+@pytest.mark.parametrize("name", READMES)
+def test_the_skill_category_table_matches_across_all_readmes(name: str) -> None:
+    """Every locale's category table must carry the same counts, in order.
+
+    Category labels are translated per locale (Spanish spells out "Estrategia"
+    where the other five locales keep the English "Strategy"), so rows can't
+    be matched by label across locales the way
+    ``test_the_skill_category_table_matches_the_frontmatter`` matches them
+    against frontmatter for English. What every locale must share, in the
+    same row order, is the digit column -- and comparing that against
+    English's own frontmatter-verified digits is exactly what would have
+    caught ``README_es.md``'s stale ``Estrategia | 19`` (frontmatter says 21).
+    """
+    expected = [int(n) for _, n in CATEGORY_ROW.findall(_read("README.md"))]
+    actual = [int(n) for _, n in CATEGORY_ROW.findall(_read(name))]
+
+    assert actual, f"{name}: skill category table not found"
+    assert actual == expected, (
+        f"{name}: category table digits {actual} do not match README.md's {expected}"
+    )
+
+
 def test_the_skill_category_table_matches_the_frontmatter() -> None:
     """Each category row must carry the number of skills declaring it."""
     counts: dict[str, int] = {}
@@ -439,7 +506,7 @@ def test_the_skill_category_table_matches_the_frontmatter() -> None:
     assert sum(int(n) for _, n in rows) == _bundled_skill_count()
 
 
-def test_all_five_readmes_agree_with_each_other() -> None:
+def test_all_six_readmes_agree_with_each_other() -> None:
     """No locale may drift from the others, whatever the code count is."""
     per_file = {name: [_numbers(b) for b in _badges(_read(name))] for name in READMES}
     counts = _counts()
@@ -447,3 +514,92 @@ def test_all_five_readmes_agree_with_each_other() -> None:
     for index, key in enumerate(BADGE_ORDER):
         stale = [name for name, badges in per_file.items() if str(counts[key]) not in badges[index]]
         assert not stale, f"{key}: {stale} disagree with the other locales"
+
+
+PLAYBOOK_LIST_LINE = re.compile(r"^vibe-trading playbook list.*$", re.M)
+
+# The two ``vibe-trading playbook list`` CLI-comment lines per locale are
+# Latin-script command examples with a translated trailing comment stating
+# the template count -- missed twice by the badge/table checks above, since
+# neither reaches an inline code-block comment. There is no digit to anchor
+# on in every locale (English/Spanish/Chinese/Arabic spell the number out,
+# only Japanese/Korean use a digit), so this pins the current word per
+# locale rather than parsing it generically -- update this dict on the next
+# playbook addition, the same way EXPECTED_BROKERS is a deliberate pin.
+_PLAYBOOK_COUNT_WORD = {
+    "README.md": "six",
+    "README_es.md": "seis",
+    "README_ja.md": "6",
+    "README_ko.md": "6",
+    "README_ar.md": "ستة",
+    "README_zh.md": "六",
+}
+
+
+@pytest.mark.parametrize("name", READMES)
+def test_the_playbook_list_comment_states_the_real_template_count(name: str) -> None:
+    """Catches exactly the drift that survived one full "fix the count" pass:
+    the enumeration prose was corrected, the CLI-comment lines two sections
+    away were not.
+
+    Passes ``directory=`` explicitly (the bundled catalogue only) rather than
+    relying on the default search chain, so a developer's own
+    ``VIBE_TRADING_PLAYBOOK_DIR`` override can't add or shadow a slug and
+    blame the bundled count for a purely local override."""
+    from src.scheduled_research.playbooks import _BUNDLED_DIR, list_playbooks
+
+    assert len(list_playbooks(directory=_BUNDLED_DIR)) == 6, (
+        "a playbook was added or removed -- update _PLAYBOOK_COUNT_WORD "
+        "above for every locale, then this assertion"
+    )
+    lines = PLAYBOOK_LIST_LINE.findall(_read(name))
+    assert len(lines) == 2, f"{name}: expected 2 'vibe-trading playbook list' comment lines, found {len(lines)}"
+    expected = _PLAYBOOK_COUNT_WORD[name]
+    for line in lines:
+        assert expected in line, f"{name}: {line!r} does not state the current count ({expected!r})"
+
+
+@pytest.mark.parametrize("name", READMES)
+def test_the_factors_tree_comment_states_the_real_alpha_and_zoo_counts(name: str) -> None:
+    """The repo-tree ``factors/`` comment carries both the alpha total and the
+    zoo/family count as bare digits in every locale (unlike the playbook-count
+    line, no locale spells these out) -- anchor on that, since this exact line
+    was the first-ever instance of this drift class and was still unguarded."""
+    counts = _counts()
+    lines = [line for line in _read(name).splitlines() if "factors/" in line and "Alpha Zoo" in line]
+    assert len(lines) == 1, f"{name}: expected exactly 1 factors/ tree comment line, found {len(lines)}"
+    found = set(re.findall(r"\d+", lines[0]))
+    zoo_count = len([p for p in (AGENT_DIR / "src" / "factors" / "zoo").iterdir() if p.is_dir() and p.name != "__pycache__"])
+    assert str(counts["alphas"]) in found, f"{name}: {lines[0]!r} does not state the current alpha total ({counts['alphas']})"
+    assert str(zoo_count) in found, f"{name}: {lines[0]!r} does not state the current zoo/family count ({zoo_count})"
+
+
+@pytest.mark.parametrize("name", READMES)
+def test_the_alpha_list_cli_comment_states_the_real_total(name: str) -> None:
+    """All six locales carry the bare alpha-total digit on this line -- no
+    skip branch, since a skip-if-absent here previously degraded to a silent
+    no-op the moment the anchor text got reworded (caught by review, not by
+    the test)."""
+    lines = [
+        line for line in _read(name).splitlines()
+        if line.strip().startswith("vibe-trading alpha list") and "--" not in line and re.search(r"\d", line)
+    ]
+    assert len(lines) == 1, f"{name}: expected exactly 1 'alpha list' CLI comment line, found {len(lines)}"
+    counts = _counts()
+    assert str(counts["alphas"]) in lines[0], f"{name}: {lines[0]!r} does not state the current alpha total"
+
+
+@pytest.mark.parametrize("name", READMES)
+def test_the_loaders_tree_comment_states_the_real_source_count(name: str) -> None:
+    """The repo-tree ``loaders/`` comment enumerates every data source by
+    name and states the count as a bare digit -- found stale (24, missing
+    ``tickerall``) uniformly across all six locales on first audit, which is
+    exactly why ``test_all_six_readmes_agree_with_each_other`` couldn't see
+    it: agreeing with each other is not the same as agreeing with the code."""
+    from backtest.loaders.registry import VALID_SOURCES
+
+    true_count = len(VALID_SOURCES - {"auto"})
+    lines = [line for line in _read(name).splitlines() if "loaders/" in line and "#" in line]
+    assert len(lines) == 1, f"{name}: expected exactly 1 loaders/ tree comment line, found {len(lines)}"
+    assert str(true_count) in lines[0], f"{name}: {lines[0]!r} does not state the current source count ({true_count})"
+    assert "tickerall" in lines[0], f"{name}: {lines[0]!r} is missing the tickerall source"

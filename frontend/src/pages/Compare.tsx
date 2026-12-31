@@ -2,13 +2,14 @@ import i18n from '@/i18n';
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { GitCompare, ArrowLeftRight } from "lucide-react";
+import { ArrowLeftRight, GitCompare } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import { api, type RunListItem, type RunData, type EquityPoint } from "@/lib/api";
 import { echarts, CHART_GROUP, connectCharts } from "@/lib/echarts";
 import { getChartTheme } from "@/lib/chart-theme";
 import { useThemeDark } from "@/lib/theme-store";
 import { SkeletonChart, SkeletonMetrics } from "@/components/common/Skeleton";
+import { PageHeader, PageShell } from "@/components/common/PageHeader";
 
 interface MetricDef {
   key: string;
@@ -325,10 +326,8 @@ export function Compare() {
   const hasData = Boolean(leftData || rightData);
 
   return (
-    <div className="mx-auto max-w-5xl p-8 space-y-6">
-      <h1 className="flex items-center gap-2 text-2xl font-semibold">
-        <GitCompare className="h-5 w-5" aria-hidden="true" /> {t("compare.title")}
-      </h1>
+    <PageShell>
+      <PageHeader title={t("compare.title")} />
 
       {/* Selectors */}
       <div className="flex gap-4 items-end rounded-xl border border-border/60 bg-card p-4 shadow-sm">
@@ -481,6 +480,6 @@ export function Compare() {
           <p className="text-sm">{i18n.t("compare.selectTwoRuns")}</p>
         </div>
       )}
-    </div>
+    </PageShell>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { CalendarRange, Database, FlaskConical } from "lucide-react";
+import { CalendarRange, Database, FlaskConical } from "@/lib/icons";
 import i18n from "@/i18n";
 import { echarts } from "@/lib/echarts";
 import { getChartTheme } from "@/lib/chart-theme";

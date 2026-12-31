@@ -36,6 +36,7 @@ EXPECTED_SLUGS = {
     "institutional-holdings-diff",
     "portfolio-checkup",
     "premarket-brief",
+    "signal-scan",
 }
 
 # 2026-08-04T12:00:00Z, fixed so first-fire assertions never depend on the clock.
@@ -87,7 +88,7 @@ class TestBundledCatalogue:
         assert module.__file__ is not None
         assert Path(module.__file__).name == "playbooks.py"
 
-    def test_ships_the_expected_five(self) -> None:
+    def test_ships_the_expected_six(self) -> None:
         assert {p.slug for p in list_playbooks()} == EXPECTED_SLUGS
 
     def test_sorted_by_slug(self) -> None:
@@ -126,6 +127,14 @@ class TestBundledCatalogue:
         assert not _SNAKE_CASE_RE.findall(body)
 
     @pytest.mark.parametrize("slug", sorted(EXPECTED_SLUGS))
+    def test_body_has_no_stray_markup(self, slug: str) -> None:
+        """A closing tag like </content> is an authoring-tool artifact, not
+        prompt text -- it would ship verbatim to every scheduled run. Caught
+        signal-scan shipping exactly this on its first review."""
+        body = get_playbook(slug).body
+        assert not re.search(r"</[a-zA-Z][a-zA-Z0-9_-]*>", body), body
+
+    @pytest.mark.parametrize("slug", sorted(EXPECTED_SLUGS))
     def test_body_carries_the_missing_data_rule(self, slug: str) -> None:
         body = get_playbook(slug).body
         assert "## When data is missing" in body
@@ -138,11 +147,26 @@ class TestBundledCatalogue:
         body = get_playbook(slug).body
         assert "## Output" in body
         assert "## Boundaries" in body
-        # Line wrapping must not decide whether the no-advice rule is present.
+        # Line wrapping must not decide whether a rule is present.
         unwrapped = " ".join(body.split())
-        assert "No buy, sell, or hold calls" in unwrapped
-        assert "no price targets" in unwrapped
+
+        # The invariants that bind EVERY playbook. These are the real safety
+        # line: never place an order, and never hand back a position size.
         assert "Do not place, modify, or cancel any order" in unwrapped
+        assert "price target" in unwrapped
+
+        if slug == "signal-scan":
+            # signal-scan is deliberately the exception to the no-direction
+            # rule. Its entire job is to classify candidates into action
+            # buckets — a scan that will not say whether something is a buy
+            # or a short has not answered the question it was asked. What it
+            # still must not do is size the position.
+            for bucket in ("BUY", "SHORT", "CLOSE", "AVERAGE DOWN", "WATCH"):
+                assert bucket in unwrapped, f"signal-scan must classify into {bucket}"
+            assert "position sizing" in unwrapped
+        else:
+            # Every other playbook stays advice-free.
+            assert "No buy, sell, or hold calls" in unwrapped
 
     @pytest.mark.parametrize("slug", sorted(EXPECTED_SLUGS))
     def test_body_resolves_the_run_date_at_run_time(self, slug: str) -> None:
@@ -423,3 +447,32 @@ class TestToDict:
         import json
 
         json.dumps([p.to_dict(include_body=True) for p in list_playbooks()])
+
+
+@pytest.mark.parametrize("slug", sorted(EXPECTED_SLUGS))
+def test_data_capabilities_are_plain_strings(slug: str) -> None:
+    """Every capability must be a string, not a parsed YAML mapping.
+
+    A capability containing a colon -- "...reads from and writes to: settling
+    signals..." -- parses as a {key: value} mapping unless it is quoted. The UI
+    renders the list verbatim, so the operator saw a raw Python dict repr
+    inside the scan checklist:
+
+        {'A forward-performance journal that this scan both reads from and
+         writes to': 'settling signals whose 1/5/10/20-day horizons...'}
+
+    The frontmatter is prose, so a colon is always going to be tempting; this
+    catches the next one at test time rather than on screen.
+    """
+    caps = get_playbook(slug).data_capabilities
+    # isinstance(str) is NOT enough: the loader stringifies a parsed mapping, so
+    # the entry arrives as a str whose *content* is a dict repr. That is what
+    # reached the screen. Check the rendered text, which is what the UI shows.
+    offenders = [
+        c for c in caps
+        if not isinstance(c, str) or re.match(r"^\s*\{['\"]", str(c))
+    ]
+    assert not offenders, (
+        f"{slug}: data_capabilities entry parsed as a YAML mapping, not prose: "
+        f"{offenders!r} -- quote any entry containing a colon"
+    )

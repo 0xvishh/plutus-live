@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity, Ban, CheckCircle2, Loader2, OctagonX, RotateCcw } from "lucide-react";
+import { Activity, Ban, CheckCircle2, Loader2, OctagonX, RotateCcw } from "@/lib/icons";
 import { toast } from "sonner";
 import {
   ApiError,

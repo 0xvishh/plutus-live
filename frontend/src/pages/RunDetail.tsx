@@ -23,7 +23,7 @@ import {
   Sigma,
   XCircle,
   CircleSlash,
-} from "lucide-react";
+} from "@/lib/icons";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { api, type BacktestMetrics, type EquityPoint, type FactorReportPayload, type RebalanceNotesPayload, type RiskXRayPayload, type RunCard, type RunData, type ValidationData } from "@/lib/api";
@@ -47,6 +47,7 @@ import { Skeleton, SkeletonMetrics, SkeletonChart } from "@/components/common/Sk
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { getStrategyReportIdentity, StrategyResearchDashboard } from "@/components/charts/StrategyResearchDashboard";
 import { FactorResearchPanel } from "@/components/charts/FactorResearchPanel";
+import { PageHeader } from "@/components/common/PageHeader";
 
 const rehypePlugins = [rehypeHighlight];
 
@@ -341,7 +342,7 @@ export function RunDetail() {
             </>
           )}
           <div className="min-w-0">
-            <h1 className="truncate text-xl font-semibold tracking-tight">{reportIdentity.title}</h1>
+            <PageHeader title={reportIdentity.title} />
             <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">RUN {runId}</p>
           </div>
           {run.elapsed_seconds && <span className="text-xs text-muted-foreground">{run.elapsed_seconds.toFixed(1)}s</span>}
@@ -886,7 +887,7 @@ function ChartTab({
         </div>
       )}
       {entries.length === 0 && (
-        <div className="rounded-xl border border-dashed border-border/60 bg-card p-5 text-center text-sm text-muted-foreground shadow-sm">
+        <div className="rounded-xl border border-dashed border-border/60 bg-card p-4 sm:p-5 text-center text-sm text-muted-foreground shadow-sm">
           {Object.keys(loadingSymbols).length > 0 ? i18n.t("runDetail.loadingSelectedChart") : i18n.t("runDetail.pickSymbolToLoad")}
         </div>
       )}

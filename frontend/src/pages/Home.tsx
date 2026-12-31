@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { ArrowRight, Bot, BarChart3, Zap, UserCircle2, MessageSquarePlus, SearchCode, LineChart, ShieldCheck } from "lucide-react";
+import { ArrowRight, Bot, BarChart3, Zap, UserCircle2, MessageSquarePlus, SearchCode, LineChart, ShieldCheck } from "@/lib/icons";
 import { useTranslation } from "react-i18next";
 
 export function Home() {
@@ -22,7 +22,7 @@ export function Home() {
   return (
     <div className="flex flex-col items-center justify-center min-h-screen p-8">
       <div className="max-w-2xl text-center space-y-6">
-        <h1 className="text-4xl font-bold tracking-tight">{t("home.title")}</h1>
+        <h1 className="text-4xl font-normal tracking-tight">{t("home.title")}</h1>
         <p className="text-lg text-muted-foreground">{t("home.subtitle")}</p>
         <Link
           to="/agent"

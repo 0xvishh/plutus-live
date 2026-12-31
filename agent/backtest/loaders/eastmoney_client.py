@@ -114,7 +114,7 @@ def _resolve_a_share_secid(code: str, suffix: str) -> str | None:
     return None
 
 
-def _parse_us_secid(payload: Any) -> str | None:
+def _parse_us_secid(payload: Any, requested: str | None = None) -> str | None:
     """Extract a US ``<market>.<code>`` secid from a search/suggest payload.
 
     Eastmoney's suggest endpoint returns candidates under
@@ -135,15 +135,31 @@ def _parse_us_secid(payload: Any) -> str | None:
     candidates = table.get("Data")
     if not isinstance(candidates, list):
         return None
+    wanted = str(requested or "").strip().upper() or None
     for candidate in candidates:
         if not isinstance(candidate, dict):
             continue
         quote_id = candidate.get("QuoteID")
         if not isinstance(quote_id, str) or "." not in quote_id:
             continue
-        market = quote_id.split(".", 1)[0]
-        if market in ("105", "106", "107"):
-            return quote_id
+        market, _, symbol = quote_id.partition(".")
+        if market not in ("105", "106", "107"):
+            continue
+        # The ticker MUST match what was asked for. This is a fuzzy search
+        # endpoint, and taking the first US candidate meant a ticker Eastmoney
+        # does not carry exactly -- a class share, a preferred, a thin ADR --
+        # returned whatever the search ranked first. The loader then keyed that
+        # series under the REQUESTED code, so a full OHLCV history for a
+        # different company arrived wearing the right ticker, with no echo of
+        # the resolved symbol anywhere in the payload. A signal, a stop and a
+        # position size computed on the wrong company is the worst outcome
+        # this codebase can produce.
+        if wanted is not None and symbol.strip().upper() != wanted:
+            logger.warning(
+                "eastmoney search for %s returned %s; refusing the mismatch", wanted, quote_id
+            )
+            continue
+        return quote_id
     return None
 
 
@@ -196,7 +212,7 @@ def _resolve_us_secid(code: str) -> str | None:
         )
         if isinstance(payload, str):
             payload = _strip_jsonp(payload)
-        secid = _parse_us_secid(payload)
+        secid = _parse_us_secid(payload, code)
     except Exception as exc:  # noqa: BLE001 - an unresolved ticker is non-fatal
         logger.warning("eastmoney secid search failed for %s: %s", code, exc)
         secid = None

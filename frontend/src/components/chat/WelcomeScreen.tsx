@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, TrendingUp, Globe, Sparkles, Users, UserCircle2, NotebookPen, Landmark, Gem } from "lucide-react";
+import { Activity, ChevronDown, TrendingUp, Globe, Sparkles, Users, UserCircle2, NotebookPen, Landmark, Gem } from "@/lib/icons";
 import { BrandMark } from "@/components/common/BrandMark";
 
 interface Example {
@@ -194,24 +194,43 @@ const GREETING_KEYS = {
   ],
 } as const;
 
+// The chips get their own labels rather than reusing the example library's
+// titles: the library titles are functional ("Options risk check (Greeks)"),
+// while the chips are the front door and speak in Vish's voice to the user. Same
+// prompts underneath — only the label differs.
 const QUICK_ACTIONS = [
+  // The two the operator asked for lead: the daily scan, and the
+  // what-do-I-do-with-what-I-own question. Both send a condensed version of
+  // the signal-scan playbook rather than its full body — pasting ~100 lines
+  // of prompt into the chat log is unreadable, and the full text is what the
+  // scheduler runs twice a day anyway.
   {
-    titleKey: "welcome.examples.valuationCheck",
+    titleKey: "welcome.quick.buyToday",
+    promptKey: "welcome.examples.buyTodayPrompt",
+    icon: <Activity className="h-4 w-4" aria-hidden="true" />,
+  },
+  {
+    titleKey: "welcome.quick.sellOrAverage",
+    promptKey: "welcome.examples.sellOrAveragePrompt",
+    icon: <Landmark className="h-4 w-4" aria-hidden="true" />,
+  },
+  {
+    titleKey: "welcome.quick.valuation",
     promptKey: "welcome.examples.valuationCheckPrompt",
     icon: <Gem className="h-4 w-4" aria-hidden="true" />,
   },
   {
-    titleKey: "welcome.examples.optionsGreeks",
+    titleKey: "welcome.quick.greeks",
     promptKey: "welcome.examples.optionsGreeksPrompt",
     icon: <Sparkles className="h-4 w-4" aria-hidden="true" />,
   },
   {
-    titleKey: "welcome.examples.crossMarketPortfolio",
+    titleKey: "welcome.quick.balance",
     promptKey: "welcome.examples.crossMarketPortfolioPrompt",
     icon: <TrendingUp className="h-4 w-4" aria-hidden="true" />,
   },
   {
-    titleKey: "welcome.examples.investmentCommittee",
+    titleKey: "welcome.quick.committee",
     promptKey: "welcome.examples.investmentCommitteePrompt",
     icon: <Users className="h-4 w-4" aria-hidden="true" />,
   },
@@ -235,45 +254,76 @@ interface Props {
   onExample: (s: string) => void;
 }
 
-export function WelcomeScreen({ onExample }: Props) {
+/**
+ * The empty-state header — greeting and subtitle only.
+ *
+ * Split from the suggestion chips (below) because the composer now sits
+ * *between* them on the empty state: heading, composer, chips, as one centred
+ * column. Keeping them one component would have meant moving the composer
+ * into this subtree, which remounts it (and the live-runtime panel wrapping
+ * it) on the first message.
+ */
+export function WelcomeScreen(_: Props) {
   const { t } = useTranslation();
   const [greetingKey] = useState(() => pickGreetingKey());
+
+  return (
+    <div className="flex w-full flex-col items-center px-4 text-center">
+      <div className="mx-auto w-full max-w-2xl">
+        {/* Stacked on a phone. Inline, the mark sits beside a heading that
+            wraps to two lines there, so the text's optical centre is shifted
+            right by half the mark-plus-gap and the whole block reads
+            off-centre. Above the heading it centres on the same axis. */}
+        <div className="flex flex-col items-center gap-3.5 sm:flex-row sm:justify-center sm:gap-2.5">
+          <BrandMark className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" />
+          <h1 className="text-balance text-[clamp(21px,5.6vw,32px)] font-normal leading-[1.15] tracking-[-0.028em]">
+            {t(greetingKey as any)}
+          </h1>
+        </div>
+        <p className="mx-auto mt-4 max-w-[26rem] text-[13px] leading-relaxed text-muted-foreground sm:mt-3 sm:text-[14px]">
+          {t("welcome.taskSubtitle" as any)}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** Suggestion chips + the full example library. Renders below the composer. */
+export function WelcomeSuggestions({ onExample }: Props) {
+  const { t } = useTranslation();
   const [isExamplesOpen, setIsExamplesOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState(0);
   const examplesTriggerRef = useRef<HTMLButtonElement>(null);
 
   return (
-    <div className="flex w-full flex-col items-center px-4 pb-14 text-center">
+    <div className="flex w-full flex-col items-center px-4 pb-6 text-center">
       <div className="w-full max-w-3xl">
-        <div className="mx-auto max-w-2xl">
-          <div className="flex items-center justify-center gap-3">
-            <BrandMark className="h-9 w-9 shrink-0" />
-            <h1 className="font-serif text-[34px] font-normal leading-tight sm:text-[40px]">
-              {t(greetingKey as any)}
-            </h1>
-          </div>
-          <p className="mt-3 text-sm text-muted-foreground">
-            {t("welcome.taskSubtitle" as any)}
-          </p>
-        </div>
-
+        {/* One per row on a phone, wrapping chips from sm up. Centre-wrapped
+            chips of unequal width leave a ragged stack that reads as broken
+            alignment, and the longest one ran the full 375px anyway. */}
         <div
-          className="mt-8 flex flex-wrap justify-center gap-2"
+          className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
           role="group"
           aria-label={t("welcome.quickActions" as any)}
         >
-          {QUICK_ACTIONS.map((action, index) => (
+          {/* Neutral chips, all four alike. Tinting the first one made it read
+              as a primary action; the chrome carries no brand colour. */}
+          {QUICK_ACTIONS.map((action) => (
             <button
               key={action.titleKey}
               type="button"
               onClick={() => onExample(t(action.promptKey as any))}
-              className={
-                index === 0
-                  ? "inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/[0.08] px-4 py-2 text-sm text-primary transition-colors hover:border-primary/50 hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                  : "inline-flex items-center gap-2 rounded-full border border-border/60 bg-card px-4 py-2 text-sm transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-              }
+              // min-h-11 is the 44px touch target and stays on touch widths.
+              // Left-aligned on a phone so the icons form one rail: centred,
+              // a chip that wraps to two lines pins its icon to the far left
+              // while every single-line chip centres its icon+text as a
+              // group, and the column reads as three different alignments.
+              // 40px on a phone, 44 from sm up. WCAG 2.2 SC 2.5.8 floors the
+              // target at 24px, so 40 stays comfortably tappable while six
+              // stacked chips stop eating a third of the screen.
+              className="inline-flex min-h-10 w-full items-center justify-start gap-2.5 rounded-full border border-border/70 bg-background px-3.5 py-1.5 text-left text-[13px] text-body sm:min-h-11 sm:px-4 sm:py-2 sm:text-sm transition-colors hover:bg-black/[0.04] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:w-auto sm:justify-center sm:gap-2 sm:text-center lg:min-h-0"
             >
-              {action.icon}
+              <span className="shrink-0">{action.icon}</span>
               <span>{t(action.titleKey as any)}</span>
             </button>
           ))}
@@ -285,7 +335,7 @@ export function WelcomeScreen({ onExample }: Props) {
           aria-expanded={isExamplesOpen}
           aria-controls="welcome-example-library"
           onClick={() => setIsExamplesOpen((open) => !open)}
-          className="mt-10 inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          className="mt-6 inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
           <span>{t("welcome.browseAllExamples" as any)}</span>
           <ChevronDown
@@ -330,8 +380,8 @@ export function WelcomeScreen({ onExample }: Props) {
                     onClick={() => setActiveCategory(index)}
                     className={
                       index === activeCategory
-                        ? "inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary"
-                        : "inline-flex items-center gap-1.5 rounded-full border border-transparent px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-border/60 hover:text-foreground"
+                        ? "inline-flex items-center gap-2 rounded-full bg-muted px-3.5 py-2 text-[13px] font-medium text-foreground transition-colors"
+                        : "inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-[13px] text-muted-foreground transition-colors hover:bg-black/[0.035] hover:text-foreground"
                     }
                   >
                     {cat.icon}
@@ -339,19 +389,19 @@ export function WelcomeScreen({ onExample }: Props) {
                   </button>
                 ))}
               </div>
-              <div role="tabpanel" className="mt-4 grid gap-2 text-left sm:grid-cols-2">
+              <div role="tabpanel" className="mt-5 grid gap-2.5 text-left sm:grid-cols-2">
                 {CATEGORIES[activeCategory].examples.map((ex) => (
                   <button
                     key={ex.titleKey}
                     type="button"
                     tabIndex={isExamplesOpen ? 0 : -1}
                     onClick={() => onExample(t(ex.promptKey as any))}
-                    className="block w-full rounded-xl border border-border/60 px-3 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    className="block w-full rounded-2xl bg-black/[0.025] px-4 py-3.5 text-left transition-colors hover:bg-black/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <span className="text-sm font-medium leading-snug text-foreground">
+                    <span className="text-[14px] font-medium leading-snug text-foreground">
                       {t(ex.titleKey as any)}
                     </span>
-                    <span className="mt-0.5 block text-xs leading-snug text-muted-foreground">
+                    <span className="mt-1 block text-[13px] leading-relaxed text-muted-foreground">
                       {t(ex.descKey as any)}
                     </span>
                   </button>

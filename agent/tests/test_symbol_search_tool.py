@@ -434,3 +434,112 @@ class TestShanghaiAliasAndUnsupportedQueries:
 
         search.assert_called_once()
         assert data["sources"]["yahoo"] == "ok"
+
+
+class TestTheCapSpendsItselfOnBreadthNotOnOneSourcesTail:
+    """"What's the situation with walmart stock?" could not find GS, TGT or BAC.
+
+    The cap fell on a plain concatenation of the fan-out, so a chatty first
+    source starved the second one completely. Eastmoney's suggest endpoint
+    answers a brand name with everything carrying that brand -- measured live
+    on 2026-08-21: "goldman sachs" returned 25 Goldman-branded ETFs, "target"
+    20 target-date funds, "bank of america" 15 preferred-share series. Those
+    filled all ten slots, so Yahoo's rows were truncated away and GS.US,
+    TGT.US, INTC.US and BAC.US never reached the caller at all -- leaving the
+    resolver unable to lock a name the index obviously carries, and every
+    consumer call after it refused.
+    """
+
+    @staticmethod
+    def _flood(count: int) -> dict:
+        """An Eastmoney payload of `count` funds that merely carry the brand."""
+        return {
+            "QuotationCodeTable": {
+                "Data": [
+                    {
+                        "QuoteID": f"105.GS{index:02d}",
+                        "Code": f"GS{index:02d}",
+                        "Name": f"Goldman Sachs Fund {index}",
+                        "SecurityTypeName": "美股",
+                    }
+                    for index in range(count)
+                ]
+            }
+        }
+
+    @staticmethod
+    def _issuer() -> list[dict]:
+        """The Yahoo row carrying the actual operating company."""
+        return [
+            {
+                "symbol": "GS",
+                "shortname": "Goldman Sachs Group, Inc. (The)",
+                "exchange": "NYQ",
+                "quoteType": "EQUITY",
+            }
+        ]
+
+    def _run(self, limit: int) -> list[str]:
+        with patch.object(
+            ss.eastmoney_client, "get_json", return_value=self._flood(25)
+        ), patch.object(
+            ss.yahoo_client, "search", return_value=self._issuer()
+        ), patch.object(
+            ss.sec_edgar_client, "cik_for", return_value="0000886982"
+        ):
+            payload = ss.SymbolSearchTool().execute(query="goldman sachs", limit=limit)
+        return [c["symbol"] for c in json.loads(payload)["data"]["candidates"]]
+
+    def test_the_quiet_source_still_reaches_the_caller(self):
+        symbols = self._run(limit=10)
+        assert "GS.US" in symbols, (
+            "the issuer was truncated away by the other source's tail, so the "
+            "resolver could not lock it and every consumer call stayed blocked"
+        )
+
+    def test_the_cap_is_still_respected(self):
+        assert len(self._run(limit=10)) == 10
+
+    def test_even_a_cap_of_two_leaves_room_for_the_second_source(self):
+        """The starvation is worst at a small limit, which is where it matters."""
+        assert "GS.US" in self._run(limit=2)
+
+
+class TestAMergedRowKeepsBothSourcesNameForIt:
+    """Eastmoney names AAPL.US "苹果"; Yahoo names the same symbol "Apple Inc.".
+
+    The merge kept the first-seen name and discarded the other, so the only
+    English name for the symbol both sources agreed on no longer existed --
+    and an English query could not match it.
+    """
+
+    def test_the_other_sources_name_is_preserved(self):
+        eastmoney = {
+            "QuotationCodeTable": {
+                "Data": [
+                    {
+                        "QuoteID": "105.AAPL",
+                        "Code": "AAPL",
+                        "Name": "苹果",
+                        "SecurityTypeName": "美股",
+                    }
+                ]
+            }
+        }
+        yahoo = [
+            {
+                "symbol": "AAPL",
+                "shortname": "Apple Inc.",
+                "exchange": "NMS",
+                "quoteType": "EQUITY",
+            }
+        ]
+        with patch.object(
+            ss.eastmoney_client, "get_json", return_value=eastmoney
+        ), patch.object(ss.yahoo_client, "search", return_value=yahoo), patch.object(
+            ss.sec_edgar_client, "cik_for", return_value="0000320193"
+        ):
+            data = json.loads(ss.SymbolSearchTool().execute(query="apple"))["data"]
+
+        row = next(c for c in data["candidates"] if c["symbol"] == "AAPL.US")
+        assert "Apple Inc." in [row.get("name"), *(row.get("also_named") or [])]

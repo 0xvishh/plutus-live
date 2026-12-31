@@ -60,7 +60,10 @@ def _to_yfinance_symbol(code: str) -> str:
     """
     upper = code.strip().upper()
     if upper.endswith(".US"):
-        return upper[:-3]
+        # Yahoo spells a US class share with a hyphen: BRK.B is BRK-B, BF.B is
+        # BF-B. Both spellings reach us from users and tools, and the dot form
+        # 404s against Yahoo's chart endpoint, so it is folded here.
+        return upper[:-3].replace(".", "-")
     if upper.endswith(".HK"):
         digits = upper[:-3]
         width = max(4, len(digits))

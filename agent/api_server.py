@@ -238,6 +238,9 @@ register_channels_routes(app)
 from src.api.qveris_routes import qveris_router  # noqa: E402  # QVERIS-INTEGRATION
 app.include_router(qveris_router)  # QVERIS-INTEGRATION
 
+from src.api.plutus_routes import plutus_router  # noqa: E402  # PLUTUS-INTEGRATION
+app.include_router(plutus_router)  # PLUTUS-INTEGRATION
+
 from src.api.channels_routes import (  # noqa: F401, E402
     ChannelPairingCommandRequest,
 )

@@ -1,9 +1,9 @@
 import i18n from '@/i18n';
 import { useRef, useState } from "react";
-import { BarChart3 } from "lucide-react";
 import { CorrelationMatrix } from "@/components/charts/CorrelationMatrix";
 import { RegimeTimeline } from "@/components/charts/RegimeTimeline";
 import { api, type CorrelationRegimeResponse } from "@/lib/api";
+import { PageHeader, PageShell } from "@/components/common/PageHeader";
 
 const WINDOWS = [30, 60, 90, 180, 365] as const;
 
@@ -56,12 +56,8 @@ export function Correlation() {
   };
 
   return (
-    <div className="flex flex-col gap-6 p-6 max-w-5xl mx-auto">
-      {/* Header */}
-      <div className="flex items-center gap-3">
-        <BarChart3 className="h-6 w-6 text-primary" />
-        <h1 className="text-2xl font-bold">{i18n.t("correlation.title")}</h1>
-      </div>
+    <PageShell>
+      <PageHeader title={i18n.t("correlation.title")} />
 
       {/* Controls */}
       <div className="flex flex-col gap-4 border rounded-lg p-4">
@@ -169,6 +165,6 @@ export function Correlation() {
 
       {/* Chart */}
       {labels.length > 0 && <CorrelationMatrix labels={labels} matrix={matrix} height={520} />}
-    </div>
+    </PageShell>
   );
 }

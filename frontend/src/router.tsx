@@ -31,6 +31,15 @@ const AlphaZoo = lazy(() =>
 const OptionsLab = lazy(() =>
   import("@/pages/OptionsLab").then((m) => ({ default: m.OptionsLab })),
 );
+const Portfolio = lazy(() =>
+  import("@/pages/Portfolio").then((m) => ({ default: m.Portfolio })),
+);
+const Journal = lazy(() =>
+  import("@/pages/Journal").then((m) => ({ default: m.Journal })),
+);
+const SignalScan = lazy(() =>
+  import("@/pages/SignalScan").then((m) => ({ default: m.SignalScan })),
+);
 
 function PageLoader() {
   return (
@@ -57,6 +66,9 @@ export const router = createBrowserRouter([
       { path: "/agent", element: wrap(Agent) },
       { path: "/runtime", element: wrap(Runtime) },
       { path: "/scheduled", element: wrap(Scheduled) },
+      { path: "/signal-scan", element: wrap(SignalScan) },
+      { path: "/portfolio", element: wrap(Portfolio) },
+      { path: "/journal", element: wrap(Journal) },
       { path: "/reports", element: wrap(Reports) },
       { path: "/settings", element: wrap(Settings) },
       { path: "/runs/:runId", element: wrap(RunDetail) },

@@ -7,7 +7,7 @@ import {
   RotateCcw,
   ShieldAlert,
   XCircle,
-} from "lucide-react";
+} from "@/lib/icons";
 import {
   localizeStatus,
   type ManifestTranslation,

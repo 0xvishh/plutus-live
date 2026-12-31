@@ -567,6 +567,22 @@ def _fetch_sec_statement(code: str, *, statement: str, period: str) -> dict[str,
     return {"periods": _cap_periods(periods)}
 
 
+def _is_bare_us_ticker(code: str) -> bool:
+    """Whether a suffix-less code is a US listing rather than a pair.
+
+    "GOOGL" and "BRK-B" are; "BTC-USDT" is not, and "600519" is ambiguous
+    across SH/SZ/BJ. The share-class tail is capped at two letters, which is
+    what separates BRK-B from a quote currency.
+    """
+    bare = code.strip().upper()
+    if not bare or "." in bare:
+        return False
+    head, dash, tail = bare.partition("-")
+    if dash and (not tail.isalpha() or len(tail) > 2):
+        return False
+    return head.isalpha() and 1 <= len(head) <= 5
+
+
 def _classify_market(code: str) -> str | None:
     """Classify a symbol's suffix into ``a_share``, ``us``, ``hk``, or ``None``.
 
@@ -583,6 +599,10 @@ def _classify_market(code: str) -> str | None:
         return "us"
     if suffix == "HK":
         return "hk"
+    # The SEC path strips to the bare ticker regardless, so demanding a suffix
+    # only rejected the spelling the model was taught by the always-on tools.
+    if _is_bare_us_ticker(code):
+        return "us"
     return None
 
 

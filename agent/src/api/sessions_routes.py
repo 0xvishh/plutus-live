@@ -362,12 +362,32 @@ def register_sessions_routes(app: FastAPI) -> None:
         )
 
     @app.get("/sessions", response_model=List[SessionResponse], dependencies=[Depends(require_auth)])
-    async def list_sessions(limit: int = Query(50, ge=1, le=200)):
-        """List sessions."""
+    async def list_sessions(
+        limit: int = Query(50, ge=1, le=200),
+        title_prefix: str | None = Query(
+            None,
+            max_length=120,
+            description=(
+                "Return only sessions whose title starts with this. Matching happens "
+                "BEFORE the limit is applied."
+            ),
+        ),
+    ):
+        """List sessions, newest first.
+
+        `title_prefix` exists because the limit is applied to a single
+        newest-first list, and nothing prunes sessions. The Signal Scan page
+        finds its run by filtering the returned page for
+        `scheduled-research:` titles -- so once 50 sessions were newer than the
+        last scan (two scans a weekday, plus every chat competing for the same
+        slots) the scan fell outside the window and the page reported "No scan
+        has run yet" while scans were running perfectly. Filtering server-side,
+        before the cut, makes that impossible however much else accumulates.
+        """
         svc = _host_get_session_service()
         if not svc:
             raise HTTPException(status_code=501, detail="Session runtime not enabled")
-        sessions = svc.list_sessions(limit=limit)
+        sessions = svc.list_sessions(limit=limit, title_prefix=title_prefix)
         return [
             SessionResponse(
                 session_id=s.session_id,

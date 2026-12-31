@@ -25,6 +25,7 @@ shape. The ticker->CIK table is fetched once per process and memoized.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from typing import Any, Dict, Optional
 
@@ -142,6 +143,76 @@ def _build_ticker_map(payload: Any) -> Dict[str, str]:
         except ValueError:
             logger.debug("skipping ticker row with bad CIK: %r", record)
     return mapping
+
+
+_NAME_CACHE: Optional[Dict[str, str]] = None
+
+# Corporate forms carry no identity: "walmart" and "Walmart Inc." are one
+# company. Stripped from both sides so a plain name matches the SEC title.
+_CORPORATE_FORMS = (
+    "incorporated", "corporation", "company", "holdings", "holding", "group",
+    "limited", "inc", "corp", "co", "plc", "ltd", "sa", "nv", "ag", "class",
+)
+
+
+def _name_key(text: str) -> str:
+    """Normalize a company name to its identity-bearing words."""
+    words = re.findall(r"[a-z0-9]+", str(text or "").casefold())
+    kept = [word for word in words if word not in _CORPORATE_FORMS]
+    return "".join(kept or words)
+
+
+def _build_name_map(payload: Any) -> Dict[str, str]:
+    """Build a normalized-company-name -> ticker map.
+
+    The SEC file already carries ``title`` beside every ticker and this client
+    was discarding it, so every name lookup was left to a fuzzy match over
+    provider search results. That is how "walmart" resolved to a Borsa Italiana
+    listing and "google" resolved to nothing at all. A name that maps to more
+    than one ticker is dropped rather than guessed at: Alphabet's two share
+    classes are a real question, not a lookup failure.
+    """
+    records = payload.values() if isinstance(payload, dict) else payload
+    seen: Dict[str, set] = {}
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        ticker, title = record.get("ticker"), record.get("title")
+        if not ticker or not title:
+            continue
+        seen.setdefault(_name_key(title), set()).add(str(ticker).strip().upper())
+    return {key: next(iter(v)) for key, v in seen.items() if key and len(v) == 1}
+
+
+def _name_map() -> Dict[str, str]:
+    """Return the process-wide company-name->ticker map, fetched once."""
+    global _NAME_CACHE
+    if _NAME_CACHE is not None:
+        return _NAME_CACHE
+    with _TICKER_CACHE_LOCK:
+        if _NAME_CACHE is None:
+            _NAME_CACHE = _build_name_map(_sec_get_json(_TICKERS_URL))
+    return _NAME_CACHE
+
+
+def ticker_for_name(query: str) -> Optional[str]:
+    """Resolve a company name or ticker to its US ticker, or None.
+
+    Authoritative rather than fuzzy: the SEC publishes this table for every US
+    registrant, so there is nothing to guess. Returns None when the name is not
+    in it or is not unique, leaving the caller to fall back to search.
+    """
+    text = str(query or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    try:
+        if upper in _ticker_map():
+            return upper
+        return _name_map().get(_name_key(text))
+    except Exception:  # noqa: BLE001 - a resolver miss must never abort a search
+        logger.debug("SEC name lookup unavailable for %r", query, exc_info=True)
+        return None
 
 
 def _ticker_map() -> Dict[str, str]:

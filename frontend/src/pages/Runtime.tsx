@@ -14,9 +14,10 @@ import {
   ShieldOff,
   Wifi,
   WifiOff,
-} from "lucide-react";
+} from "@/lib/icons";
 import { api, type LiveBrokerStatus, type LiveMandateLimits, type LiveStatus } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { PageHeader, PageShell } from "@/components/common/PageHeader";
 
 const RUNTIME_POLL_INTERVAL_MS = 15_000;
 const RUNTIME_CLOCK_INTERVAL_MS = 1_000;
@@ -83,22 +84,16 @@ export function Runtime() {
   const summary = useMemo(() => summarizeRuntime(status), [status]);
 
   return (
-    <div className="min-h-screen p-6 lg:p-8">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-        <section className="flex flex-col gap-4 border-b border-border/60 pb-6 lg:flex-row lg:items-end lg:justify-between">
-          <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 rounded-md border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground">
-              <Activity className="h-3.5 w-3.5" />
-              {t("runtime.monitorBadge")}
-            </div>
-            <div>
-              <h1 className="text-2xl font-semibold tracking-tight">{t("runtime.title")}</h1>
-              <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
-                {t("runtime.subtitlePre")} <span className="font-mono">/live/status</span>
-                {t("runtime.subtitlePost")}
-              </p>
-            </div>
-          </div>
+    <PageShell>
+      <PageHeader
+        title={t("runtime.title")}
+        description={
+          <>
+            {t("runtime.subtitlePre")} <span className="font-mono">/live/status</span>
+            {t("runtime.subtitlePost")}
+          </>
+        }
+        actions={
           <button
             type="button"
             onClick={() => loadStatus("refresh")}
@@ -108,9 +103,10 @@ export function Runtime() {
             {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
             {t("runtime.refresh")}
           </button>
-        </section>
+        }
+      />
 
-        {loading ? (
+      {loading ? (
           <div className="grid gap-3 md:grid-cols-4">
             {[1, 2, 3, 4].map((item) => (
               <div key={item} className="h-24 animate-pulse rounded-xl border border-border/60 bg-card shadow-sm" />
@@ -119,7 +115,7 @@ export function Runtime() {
         ) : null}
 
         {!loading && error ? (
-          <section className="rounded-xl border border-warning/30 bg-warning/5 p-5 shadow-sm">
+          <section className="rounded-xl border border-warning/30 bg-warning/5 p-4 sm:p-5 shadow-sm">
             <div className="flex items-center gap-2 font-medium text-warning">
               <AlertTriangle className="h-5 w-5" />
               {t("runtime.unavailableTitle")}
@@ -154,7 +150,7 @@ export function Runtime() {
             </section>
 
             {status.brokers.length === 0 ? (
-              <section className="rounded-xl border border-dashed border-border/60 bg-card p-5 text-center shadow-sm">
+              <section className="rounded-xl border border-dashed border-border/60 bg-card p-4 sm:p-5 text-center shadow-sm">
                 <ShieldOff className="mx-auto h-8 w-8 text-muted-foreground" />
                 <h2 className="mt-3 text-sm font-semibold">{t("runtime.noProfilesTitle")}</h2>
                 <p className="mt-1 text-sm text-muted-foreground">{t("runtime.noProfilesBody")}</p>
@@ -175,8 +171,7 @@ export function Runtime() {
             )}
           </>
         ) : null}
-      </div>
-    </div>
+    </PageShell>
   );
 }
 

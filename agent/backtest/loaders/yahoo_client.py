@@ -84,7 +84,13 @@ def map_symbol(symbol: str) -> str:
     cleaned = symbol.strip()
     upper = cleaned.upper()
     if upper.endswith(".US"):
-        return cleaned[: -len(".US")]
+        # Yahoo spells a US class share with a hyphen: BRK.B is BRK-B, BF.B is
+        # BF-B. Left as a dot the chart endpoint 404s, the request falls
+        # through to another provider, and the SAME instrument comes back with
+        # a different price under a different spelling -- BF.B read short at
+        # 27.995 while BF-B read long at 28.24. Two answers for one stock is
+        # worse than no answer.
+        return cleaned[: -len(".US")].replace(".", "-")
     if upper.endswith(".HK"):
         base = cleaned[: -len(".HK")]
         digits = base.lstrip("0") or "0"

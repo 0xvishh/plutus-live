@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { ExternalLink, KeyRound, Loader2, Save, SearchCheck } from "lucide-react";
+import { ExternalLink, KeyRound, Loader2, Save, SearchCheck } from "@/lib/icons";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { authHeaders } from "@/lib/apiAuth";

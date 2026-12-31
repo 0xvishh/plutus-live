@@ -207,6 +207,15 @@ _PROVIDERS: dict[str, ProviderCapabilities] = {
         "GEMINI_BASE_URL",
         gemini_thought_signatures=True,
     ),
+    # Gemini via Vertex AI (GCP service account). No static key: build_llm
+    # mints a short-lived access token from the ADC file per construction
+    # (src/providers/vertex_auth.py) and passes it through as api_key.
+    "vertex": ProviderCapabilities(
+        "vertex",
+        None,
+        "VERTEX_BASE_URL",
+        gemini_thought_signatures=True,
+    ),
     "groq": ProviderCapabilities("groq", "GROQ_API_KEY", "GROQ_BASE_URL"),
     # Novita AI is an OpenAI-compatible inference cloud using ``vendor/model``
     # naming. The v1 chat path exposes no reasoning fields, so no capability

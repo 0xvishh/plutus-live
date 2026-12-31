@@ -35,6 +35,15 @@ from typing import Any, Iterable, Mapping, Sequence
 GROUNDING_ARTIFACT = "grounding_evidence.json"
 
 _RESOLVER_TOOL = "search_symbol"
+
+# Words that describe a company's legal form or corporate structure rather than
+# its identity. Removed before comparing a name to a query so that "Walmart
+# Inc." and "WALMART" compare equal -- see :func:`_name_keys`.
+_CORPORATE_FORM_WORDS = frozenset({
+    "the", "inc", "incorporated", "corp", "corporation", "co", "company",
+    "companies", "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "ag",
+    "group", "holdings", "holding",
+})
 _PRIVATE_COMPANY_SKILL_NAMES = {
     "private-company",
     "private-company-analysis",
@@ -69,6 +78,13 @@ MAX_GROUNDING_RECOVERY_ROUNDS = 6
 MAX_SYMBOL_RESOLUTION_ATTEMPTS = 2
 MAX_PRICE_EVIDENCE_ATTEMPTS = 3
 _PRICE_FIELDS = {"open", "high", "low", "close", "adj_close", "price"}
+# One bucket, two spellings. Evidence keeps the specific name a tool used
+# (`trailing_stop`), while a table header in the answer resolves to the generic
+# `indicator_level` -- so filtering evidence by the claim's field name matched
+# NOTHING and a stop the tool had just produced came back "unavailable". That
+# is the gate rejecting a TRUE number, which is how the model learned to delete
+# its tables rather than quote them. Membership, not equality.
+_LEVEL_FIELDS = {"indicator_level", "trailing_stop"}
 _TIMESTAMP_FIELDS = ("trade_date", "date", "datetime", "timestamp", "time", "index")
 _MAX_GENERIC_EVIDENCE = 2_000
 _MAX_TRACKED_SYMBOLS = 5_000
@@ -101,6 +117,11 @@ _CSV_FILENAME_SUFFIX_MAP = (("_V", ".V"), ("_TO", ".TO"), ("_F", "=F"))
 # ``get_market_data`` passed. Only unambiguous quote fields are mapped; ratios,
 # volumes, strikes, and analyst targets stay out so the contradiction check does
 # not gain a wider set of values it is willing to accept.
+# Evidence paths that describe an option contract rather than its underlying.
+# Their premia and strikes are quoted on a different scale from the quote the
+# symbol otherwise carries -- see :func:`_price_field_for_path`.
+_OPTION_CONTRACT_PATH_RE = re.compile(r"\b(?:calls|puts|options|contracts)\[\d+\]", re.IGNORECASE)
+
 _GENERIC_PRICE_FIELD_ALIASES = {
     "open": "open",
     "open_price": "open",
@@ -127,6 +148,16 @@ _GENERIC_PRICE_FIELD_ALIASES = {
     "昨收": "close",
     "adj_close": "adj_close",
     "adjclose": "adj_close",
+    # Strategy levels. These are computed by a tool from observed candles and
+    # returned as numbers, exactly like a quote -- and they are the figures a
+    # real-money reader acts on. Unmapped, they were not "comparable price
+    # evidence" at all, so a trailing stop the tool had just produced came
+    # back as unsupported and the answer collapsed to the safe fallback.
+    "trailing_stop": "trailing_stop",
+    "stop": "trailing_stop",
+    "stop_level": "trailing_stop",
+    "atr_stop": "trailing_stop",
+    "entry_close": "close",
     "adjusted_close": "adj_close",
     "price": "price",
     "last": "price",
@@ -142,6 +173,35 @@ _GENERIC_PRICE_FIELD_ALIASES = {
     "现价": "price",
     "最新价": "price",
 }
+
+def _chart_fence_lines(content: str) -> set[int]:
+    """Line indices inside ```chart fenced blocks.
+
+    A chart spec is a JSON payload of tool-sourced series data — for a 60-day
+    close series that is 60 numbers that all look like price claims. Validating
+    them as prose rejected every answer containing a chart, which made the
+    feature structurally impossible: the gate fired, the draft was rejected
+    three times, and the user got the fail-closed fallback instead of a chart.
+    Only ``chart`` fences are exempted, and only the fence body — prose price
+    claims elsewhere in the answer are still checked, and ``make_chart``
+    validates the series it returns.
+    """
+    inside = False
+    lines: set[int] = set()
+    for index, raw in enumerate(content.splitlines()):
+        stripped = raw.strip()
+        if not inside and stripped.startswith("```") and stripped[3:].strip().lower() == "chart":
+            inside = True
+            lines.add(index)
+            continue
+        if inside:
+            lines.add(index)
+            if stripped.startswith("```"):
+                inside = False
+    return lines
+
+
+
 
 # Project-style canonical symbols. A bare model-generated ticker is still
 # checked when it appears under a symbol argument key, but it is not accepted
@@ -170,11 +230,107 @@ _PRIVATE_ASSERTION_RE = re.compile(
     r"(?:是|仍是|属于)(?:一家)?(?:私人|私营|非上市)公司|未上市|没有上市)",
     re.IGNORECASE,
 )
+# A bare four-digit year reads as a price to a number scanner. Observed live:
+# "Price claim 2026 conflicts with observed OHLC evidence 189.8-236.54".
+_BARE_YEAR_RE = re.compile(r"(?<![\d.])(?:19|20)\d{2}(?![\d.])")
+
+# Lookback windows, sample sizes, and degrees of freedom. Observed live:
+# "Price claim 20 conflicts with ..." from the phrase "20-day realized
+# volatility" — the window length, not a price. Also covers "252 trading
+# days", "21 sessions", "N = 20", "N-1 = 19".
+_WINDOW_LENGTH_RE = re.compile(
+    # Handles slash- or comma-separated runs too: "20/50/200-day moving
+    # averages" names three windows and no prices. Masking only the last one
+    # left 20 and 50 to be compared against the OHLC range.
+    r"(?<![\d.])(?:\d{1,4}\s*[/,]\s*)*\d{1,4}\s*[-\u2013]?\s*"
+    # "trading session(s)" and "trading bar(s)" must appear BEFORE the bare
+    # "session"/"bar" alternatives would match only the tail: captured live as
+    # "60 trading sessions" -> 60 flagged as a price.
+    r"(?:trading\s+sessions?|trading\s+days?|trading\s+bars?|"
+    r"days?|weeks?|months?|years?|sessions?|bars?|"
+    r"periods?|observations?|candles?|closes?)\b",
+    re.IGNORECASE,
+)
+_SAMPLE_SIZE_RE = re.compile(
+    r"\b(?:N|n|df|sample\s+size|degrees\s+of\s+freedom|observations?|count)\b"
+    r"\s*(?:-\s*1)?\s*[=:]\s*\d{1,6}",
+    re.IGNORECASE,
+)
+
+# An indicator named with its period: "SMA 20", "SMA_{20}", "EMA(50)", "RSI 14",
+# "ATR(10)", "MA200". The number is the lookback, never a price. Captured from
+# the live ledger: `**SMA 20** ($212.79)` flagged 20 as conflicting with an
+# OHLC range of 189.8-236.54.
+_INDICATOR_PERIOD_RE = re.compile(
+    r"\b(?:SMA|EMA|WMA|MA|RSI|ATR|MACD|BB|BBANDS|VWAP|ADX|STOCH|CCI|ROC|OBV)"
+    r"\s*(?:_?\{)?\s*[\(\[]?\s*\d{1,4}\s*[\)\]\}]?",
+    re.IGNORECASE,
+)
+
+# LaTeX-escaped percent: "59\%" is a percentage, but the bare-number scan only
+# skips a literal "%" immediately after the digits.
+_LATEX_PERCENT_RE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*\\%")
+
+# A LaTeX subscript carrying a period: \text{SMA}_{20}. The braces defeat the
+# plain indicator pattern above.
+_LATEX_SUBSCRIPT_NUM_RE = re.compile(r"_\{\s*\d{1,4}\s*\}")
+
+# "May 27", "August 20", "27 May" -- a month name beside a day number, with no
+# year. Captured live from a chart's own caption: "covering the last 60 trading
+# sessions from May 27 to August 20" flagged 27 and 20 as prices.
+_MONTH_DAY_RE = re.compile(
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|"
+    r"apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|"
+    r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+    re.IGNORECASE,
+)
+
+# Words that make a number a claim about the instrument's OBSERVED price, as
+# opposed to an amount. "Entry: 174.97" used to slip through because the old
+# pattern demanded the literal word "price" or "level" after "entry", so a
+# trade plan -- the exact place a fabricated level does damage -- was examined
+# nowhere. Trailing stops, invalidation levels and "buy at" are the same
+# shape. Still excluded on purpose: target, risk, size, allocation, and every
+# other forward-looking or notional amount, which no evidence can confirm.
 _PRICE_CONTEXT_RE = re.compile(
     r"(?:\b(?:opening|open|high|low|closing|close|price|quote)\b|"
+    r"\b(?:trailing\s+stop|stop[-\s]?loss|stop)\b|"
+    r"\b(?:invalidation|breakeven|cost\s+basis|last\s+traded)\b|"
+    # No trailing \b after the colon: ":" is not a word character, so
+    # "Entry: 174.97" failed the boundary and went unchecked. The {0,24} gap
+    # lets the instrument sit between the verb and the level, which is how
+    # people actually write it -- "Buy NVDA.US at 174.97".
+    r"\b(?:entry|buy|sell|short|add|trim|exit)\s*:|"
+    # The gap must allow a dot: the thing between the verb and the level is
+    # usually the SYMBOL, and "NVDA.US" carries one. Excluding dots to avoid
+    # crossing a sentence boundary meant "Buy NVDA.US at 174.97" never matched.
+    r"\b(?:entry|buy|sell|short|add|trim|exit)\b[^;!?\n]{0,24}?\b(?:at|near|around)\b|"
     r"\b(?:entry|buy|target|support|resistance)\s+(?:price|level)\b|"
+    # An ANALYST target is a datum and must always be checked: "the average
+    # analyst target of $74.50" -- invented, against a tool returning $76.69 --
+    # was never compared to anything, because the clause named no price field.
+    # Kept to analyst-sourced phrasings so "a reasonable target is $240.00", an
+    # opinion the gate has nothing to check, stays out of it.
+    r"\b(?:analyst|consensus|mean|median|average|high|low|street)\s+target\b|"
+    r"\btarget\s+(?:mean|high|low)\b|\banalyst\s+(?:price\s+)?targets?\b|"
     r"开盘价?|最高价?|最低价?|收盘价?|买入价|入场价|目标价|支撑位?|阻力位?|"
     r"现价|报价|价格|价位)",
+    re.IGNORECASE,
+)
+# A claim that asserts an actual QUOTE. These stay on the strict comparison
+# even when the value was observed somewhere: a P/E of 31.4 sitting in evidence
+# must never license "AAPL.US 现价 31.4 USD". Everything else a price-context
+# clause can carry -- an analyst target, an option strike, a revenue line, a
+# rating bucket named "Buy" -- is checked by exact identity instead.
+_QUOTE_CLAIM_RE = re.compile(
+    # Bare "open"/"high"/"low" are not listed: "Open Interest" is not a quote,
+    # and neither is a 52-week high mentioned in passing. The inflected forms
+    # are what people use to state one.
+    r"\b(?:open(?:ed|ing)|clos(?:e|ed|ing)|current\s+price|"
+    r"last\s+(?:price|traded)|spot\s+price|quote)\b|现价|报价|收盘价?|开盘价?",
     re.IGNORECASE,
 )
 _DERIVATION_RE = re.compile(
@@ -227,6 +383,54 @@ _LOCALIZED_DATE_RE = re.compile(
 _AGGREGATE_AMOUNT_RE = re.compile(
     r"(?:成本|总额|总价|总市值|市值|合计|金额|cost|total|notional|market value)"
     r"\s*(?:为|是|约)?\s*[:：]?\s*[-+]?\d[\d,]*(?:\.\d+)?",
+    re.IGNORECASE,
+)
+# A figure carrying a magnitude suffix is an AGGREGATE, never a share price.
+# `_AGGREGATE_AMOUNT_RE` above is keyword-driven and cannot see one, so a
+# fundamentals block sailed straight into the quote comparison -- and worse,
+# `_NUMBER_RE` backtracks on "445.87B": the trailing letter fails its lookahead,
+# so it re-matches the integer part alone and yields 445. Asked "what's the
+# situation with google stock?", the answer was rejected three times and fell
+# back on "$445.87B" -> 445, "$121.68B" -> 121, "$4.06 Trillion" -> 4.06, each
+# compared against GOOGL's per-share range. Run 20260821_185937_63_98d717.
+#
+# Masked rather than scaled: an aggregate has nothing to compare against in a
+# ledger of quotes, and inventing a conversion would only move the error.
+_MAGNITUDE_AMOUNT_RE = re.compile(
+    r"[-+]?\d[\d,]*(?:\.\d+)?\s*"
+    r"(?:[KMBT]|MM|BN|TN|thousand|million|billion|trillion|万|亿|兆)"
+    r"(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+# An index NAME carries a number that is not a price. "The S&P 500 benchmark
+# ETF (`SPY.US`) gained..." was rejected because 500 was compared to SPY's quote
+# range, and "the Nasdaq 100 (`QQQ.US`)" the same way -- so a market-summary
+# answer could not be written at all. Run 20260821_200410 ("how is the market
+# doing today?").
+_INDEX_NAME_RE = re.compile(
+    r"\b(?:s\s*&\s*p|sp|nasdaq|nyse|dow(?:\s+jones)?|russell|ftse|nikkei|cac|dax|"
+    r"hang\s+seng|stoxx|msci)\s*[a-z]*\s*\d{2,5}\b",
+    re.IGNORECASE,
+)
+# A valuation MULTIPLE is a ratio, not a price: "26.61x Price/Book" and
+# "20.54x EV/Revenue" were compared against NVDA's share price. And `_NUMBER_RE`
+# backtracks on the trailing "x" exactly as it does on a magnitude suffix, so
+# 26.61x was read as the number 26.
+_MULTIPLE_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?\s*x(?![A-Za-z0-9_])", re.IGNORECASE)
+# A SIGNED currency amount is a change, not a level: "Daily Change: +$3.12" was
+# compared against SPY's ~$770 quote range, and "+$4,704.90" against Bitcoin's.
+# A price is never written with a leading sign.
+_SIGNED_CHANGE_RE = re.compile(r"[-+]\s*[$€£¥]?\s*\d[\d,]*(?:\.\d+)?")
+# An aggregate spelled out in full rather than abbreviated. "Value: $20.82B
+# ($20,822,695,936)" got the suffixed form masked and the exact one compared to
+# a per-share range. No equity trades near this; Berkshire A, the dearest share
+# on any exchange, is under a million.
+_LARGE_AGGREGATE_RE = re.compile(r"\b\d[\d,]{7,}(?:\.\d+)?\b")
+# A count of people or estimates, not a price: "15 Target Opinions Stated",
+# "58 covering analysts".
+_OPINION_COUNT_RE = re.compile(
+    r"\d[\d,]*\s+(?:\w+\s+){0,2}"
+    r"(?:analysts?|opinions?|contributors?|estimates?|firms?|brokers?)\b",
     re.IGNORECASE,
 )
 # Quantities, horizons, lot sizes, and lookback windows are unit-bearing:
@@ -429,6 +633,23 @@ _TABLE_FIELD_ALIASES = {
     "closing price": "close",
     "收盘": "close",
     "收盘价": "close",
+    # Level columns. A scan renders one row per candidate with its stop and
+    # its nearest pivots, and those headers were unknown here -- so every
+    # figure under them bypassed the price check entirely while the `close`
+    # beside them was verified. They map to the price-scaled bucket rather
+    # than to OHLC because they are levels, not session prices.
+    "stop": "indicator_level",
+    "ha stop": "indicator_level",
+    "trailing stop": "indicator_level",
+    "trailing stop (ha)": "indicator_level",
+    "stop level": "indicator_level",
+    "support": "indicator_level",
+    "resistance": "indicator_level",
+    "level": "indicator_level",
+    "entry": "indicator_level",
+    "called at": "indicator_level",
+    "支撑": "indicator_level",
+    "压力": "indicator_level",
 }
 _DATE_HEADERS = {"date", "datetime", "trade date", "timestamp", "日期", "交易日", "时间"}
 
@@ -472,6 +693,23 @@ _CURRENCY_ALIASES = {
 }
 _SYMBOL_HEADERS = {"symbol", "ticker", "code", "标的", "代码", "证券代码"}
 
+# Money-shaped cell: a currency marker attached to a number. This is the
+# positive test the table check keys on -- not a denylist of things that only
+# look numeric. A bar count, an RSI reading, a horizon in days and a date all
+# fail it for free, because none of them carry a currency marker.
+_MONEY_CELL_RE = re.compile(
+    r"(?:\$|US\$|C\$|HK\$|¥|￥)\s*[-+]?\d[\d,]*(?:\.\d+)?"
+    r"|[-+]?\d[\d,]*(?:\.\d+)?\s*(?:USD|CAD|HKD|CNY|美元|港元|人民币)\b"
+)
+
+# Headers whose column holds a price even when the cell omits the currency
+# marker. Kept deliberately tight: a header not on this list still gets
+# checked cell-by-cell through _MONEY_CELL_RE.
+_PRICE_HEADER_TOKENS = (
+    "price", "close", "last", "spot", "stop", "level", "entry", "exit",
+    "target", "trailing", "cost basis", "strike", "收盘", "价格", "止损",
+)
+
 
 def _utc_now() -> str:
     """Return an audit-friendly UTC timestamp."""
@@ -502,7 +740,16 @@ def _normalize_symbol(value: Any) -> str:
         Kong code zero-padded, and a crypto pair hyphenated. Text that is not a
         symbol is returned uppercased and otherwise untouched.
     """
-    symbol = str(value or "").strip().upper().replace("/", "-")
+    symbol = str(value or "").strip()
+    # A symbol read out of a Markdown table cell arrives wearing the cell's
+    # formatting: **NVDA.US**, `NVDA.US`, *NVDA.US*. Left on, the emphasis
+    # becomes part of the identity, the symbol filter matches no evidence at
+    # all, and a CORRECT price is reported as unsupported -- a false positive
+    # on the one surface where a false positive teaches the model to stop
+    # quoting figures. Stripping here fixes every caller at once; the OHLC
+    # table path had the same latent bug.
+    symbol = symbol.strip("*`_ ").strip()
+    symbol = symbol.upper().replace("/", "-")
     if not symbol:
         return ""
     prefixed = _EXCHANGE_PREFIXED_RE.match(symbol)
@@ -635,6 +882,119 @@ def _timestamp_matches_claim_date(timestamp: str, date_value: str) -> bool:
     )
 
 
+_PRICE_SCALED_INDICATOR_RE = re.compile(
+    r"^(?:sma|ema|wma|dema|tema|ma)_?\d*$|^vwap$|^upper$|^middle$|^lower$"
+    r"|^latest_close$|^last_close$|^支撑$|^压力$"
+    # The strategy's own levels. Without these a report could print any
+    # trailing stop, support or resistance it liked: the figures sat in
+    # table columns the gate did not recognise as prices, so they were
+    # never compared to anything. Observed 2026-08-21: a scan reported
+    # JPM's stop as 366.19 against a tool value of 361.43, GS as 1048.24
+    # against 1040.84, and the draft validated clean with zero issues.
+    r"|^trailing_stop(?:_ha)?$|^stop$|^support$|^resistance$|^entry_close$"
+    r"|^real_close$|^price_at_signal$"
+)
+
+_SYMBOL_FIELD_KEYS = ("ticker", "symbol", "code", "instrument")
+
+
+# A figure the clause itself labels as a TARGET or an estimate is not a quote,
+# however the sentence goes on to compare it: "The average analyst target of
+# $304.12 implies upside from the current close" mentions a close and asserts a
+# target. Pairing this with the exact-identity check is what keeps it honest --
+# BRO's answer carried invented targets of $74.50/$85.00/$56.00 against a tool
+# returning $76.69/$90.00/$60.00, and they were refused because they were not
+# in evidence, label or no label.
+_TARGET_LABEL_RE = re.compile(
+    r"\b(?:price\s+)?target\b|\bconsensus\b|\bestimate[sd]?\b|\bobjective\b|"
+    r"目标价|一致预期",
+    re.IGNORECASE,
+)
+
+
+def _is_sec_registered(symbol: str) -> bool:
+    """Whether a bare or .US ticker appears in the SEC company-tickers table."""
+    text = _normalize_symbol(symbol)
+    base, _, suffix = text.rpartition(".")
+    ticker = base if suffix == "US" else text
+    if not ticker or "." in ticker:
+        return False
+    try:
+        from backtest.loaders import sec_edgar_client
+
+        return ticker.upper() in sec_edgar_client._ticker_map()
+    except Exception:  # noqa: BLE001 - a table miss must never abort a call
+        return False
+
+
+def _fold_for_quote(text: str) -> str:
+    """Strip everything a quote may restyle, keep everything it must not."""
+    stripped = re.sub(r"[*_`]", "", str(text or ""))
+    stripped = re.sub(r"[\u2010-\u2015\u2212]", "-", stripped)
+    return re.sub(r"\s+", " ", stripped).strip().casefold()
+
+
+def _outside_parens(text: str) -> str:
+    """The claim with parenthetical asides removed.
+
+    A parenthetical carries the COMPARISON, not the assertion: "Mean Price
+    Target: $76.69 USD (+5.17% upside relative to $72.92 close)" asserts a
+    target and merely mentions the close.
+    """
+    return re.sub(r"\([^()]*\)", " ", text)
+
+
+def _same_instrument(left: str | None, right: str | None) -> bool:
+    """Whether two canonical symbols name one instrument.
+
+    A bare US ticker and its ``.US`` form are the same listing. The resolver is
+    not consistent about which it returns -- one run locked bare "GLD" and
+    "SLV.US" in the same breath -- so evidence filed under one spelling could
+    not vouch for a claim resolved to the other, and the fail-closed summary
+    reported an instrument twice: "GDX: 67.81-103.83" beside "GDX.US:
+    76.6275-102.605". Only the domestic suffix collapses; GLD.MI stays a
+    different instrument from GLD, which is the distinction that matters.
+    """
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    for one, other in ((left, right), (right, left)):
+        base, _, suffix = one.rpartition(".")
+        if suffix == "US" and base == other:
+            return True
+    return False
+
+
+def _symbol_like_key(key: Any) -> str | None:
+    """A mapping key that is itself an instrument symbol, or None.
+
+    Deliberately strict -- it must look like a venue-suffixed or plainly
+    tickerish key, so ordinary field names ("indicators", "signals") are never
+    mistaken for instruments.
+    """
+    text = str(key or "").strip()
+    if not text or text.startswith("_"):
+        return None
+    if not _CANONICAL_SYMBOL_RE.fullmatch(text):
+        return None
+    return _normalize_symbol(text)
+
+
+def _symbol_field(value: Mapping[str, Any]) -> str | None:
+    """The symbol a result object names for itself, if it names one.
+
+    Used to attribute a nested block's numbers to its own instrument rather
+    than to the call as a whole, which is the only workable answer when one
+    call covers many tickers.
+    """
+    for key in _SYMBOL_FIELD_KEYS:
+        candidate = value.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return _normalize_symbol(candidate)
+    return None
+
+
 def _price_field_for_path(path: str) -> str | None:
     """Map a generic evidence JSON path to a canonical price field.
 
@@ -645,9 +1005,35 @@ def _price_field_for_path(path: str) -> str | None:
         The matching member of ``_PRICE_FIELDS``, or ``None`` when the leaf is
         not an unambiguous quote field.
     """
+    # An OPTION CONTRACT's premium is not the underlying's quote, and the leaf
+    # name cannot tell them apart: `get_options_chain` returns
+    # `data.calls[3].last_price`, whose leaf aliases straight onto the price
+    # scale. Measured on run 20260821_183306 that filed 104 premia spanning
+    # 0.01-66.61 as observed prices for WMT.US, next to a real quote band of
+    # 129-135. Two costs, and the second is the dangerous one: the fail-closed
+    # answer reported "WMT.US: 0.01-135.16 USD", which reads as broken; and
+    # 104 unrelated values landed on the same symbol's number line, so the
+    # 0.5%-tolerance contradiction check could be satisfied by coincidence.
+    # Excluding them makes the gate STRICTER, not weaker.
+    if _OPTION_CONTRACT_PATH_RE.search(str(path or "")):
+        return None
     leaf = str(path or "").rsplit(".", 1)[-1]
     leaf = re.sub(r"\[\d+\]$", "", leaf).strip().casefold()
-    return _GENERIC_PRICE_FIELD_ALIASES.get(leaf)
+    alias = _GENERIC_PRICE_FIELD_ALIASES.get(leaf)
+    if alias is not None:
+        return alias
+    # Moving averages and band edges are quoted in the instrument's own
+    # currency and are exactly the levels an answer cites ("above the 200-day
+    # SMA at $195.25"). Unmapped, they were not comparable evidence, so a
+    # figure read straight out of technical_indicators was rejected as
+    # conflicting and three redrafts in a row collapsed to the safe fallback.
+    # The period suffix varies (sma_20, ema_200), hence a pattern.
+    # Deliberately NOT included: RSI (0-100), MACD lines, and anything else
+    # not on the price scale -- admitting those would let a fabricated price
+    # match a coincidental oscillator reading.
+    if _PRICE_SCALED_INDICATOR_RE.match(leaf):
+        return "indicator_level"
+    return None
 
 
 def _scan_symbols(text: str) -> set[str]:
@@ -808,6 +1194,36 @@ class ValidationResult:
     issues: list[dict[str, Any]] = field(default_factory=list)
 
 
+def _name_keys(name: Any) -> set[str]:
+    """Comparable spellings of a listing's name.
+
+    Both the name as written and the name with corporate-form words removed,
+    because providers disagree about them and the disagreement decided which
+    venue a query resolved to. Yahoo calls the primary US listing "Walmart
+    Inc."; a Milan line item is labelled plain "WALMART". Compared raw, the
+    query "walmart" matched ONLY the Milan row -- so `1WMT.MI` was locked for a
+    US mega-cap and every `WMT.US` call after it was refused as a venue
+    rewrite, which is a whole answer lost to a punctuation difference.
+
+    Stripping the form words also separates a company from products that merely
+    carry its brand, which a prefix test cannot: "Target Corporation" reduces
+    to ``target`` while "Target Hospitality Corp" reduces to
+    ``targethospitality``, and "Intel Corporation" to ``intel`` while
+    "Intellicheck Inc" reduces to ``intellicheck``.
+    """
+    tokens = [
+        token
+        for token in re.split(r"[^a-z0-9\u3400-\u9fff]+", str(name or "").casefold())
+        if token
+    ]
+    keys = {"".join(tokens)}
+    stripped = [token for token in tokens if token not in _CORPORATE_FORM_WORDS]
+    if stripped:
+        keys.add("".join(stripped))
+    keys.discard("")
+    return keys
+
+
 class GroundingLedger:
     """Run-scoped identity state machine and evidence ledger."""
 
@@ -838,6 +1254,16 @@ class GroundingLedger:
         self._symbol_resolution_attempts = 0
         self._price_evidence_attempts = 0
         self._ingested_csvs: set[str] = set()
+        # Reports a tool rendered and the answer quotes verbatim. Tool output
+        # is evidence, not a claim about evidence, so these lines are blanked
+        # before validation -- the same exemption ```chart``` fences already
+        # get, for the same reason: checking a tool's own numbers against the
+        # tool's own numbers only produces false rejections, and a rejected
+        # draft is how the model learned to delete the tables instead.
+        self._verbatim_blocks: list[str] = []
+        # Strategy `headline` sentences: quoted, never retold. See
+        # _validate_strategy_headline.
+        self._strategy_headlines: set[str] = set()
         self._identity_required = bool(_ACTIONABLE_MARKET_RE.search(user_message))
         self._buffer_output = self._identity_required
         # Every instrument this run is entitled to write about: the ones the
@@ -859,6 +1285,32 @@ class GroundingLedger:
             for record in self._identities.values()
             if record.status == "locked" and record.symbol
         }
+
+    @property
+    def tool_sourced_symbols(self) -> set[str]:
+        """Every instrument a SUCCEEDING tool call passed in or returned.
+
+        Distinct from `authorized_symbols`, which holds only resolver-locked
+        identities. A run whose subject arrives from a tool's OUTPUT has no
+        resolver step to lock anything: `vish_scan` is called as
+        {"universe": "sp500"} and returns the index's constituents, so asking
+        `technical_indicators` to corroborate NVDA was refused as an unlocked
+        identity — four such calls failed in run 20260821_112759_50_b973bd and
+        the report still narrated the corroboration they never performed.
+
+        A ticker that came back inside a successful tool result is not one the
+        model invented, which is the thing the identity gate exists to stop.
+        """
+        return set(self._session_symbols) | {
+            root for root in self._session_symbol_roots if root
+        }
+
+    def _is_tool_sourced(self, symbol: str, sourced: set[str]) -> bool:
+        """Whether *symbol* (or its bare root) came back from a tool this run."""
+        normalized = _normalize_symbol(symbol)
+        if not normalized:
+            return False
+        return normalized in sourced or normalized.rsplit(".", 1)[0] in sourced
 
     @property
     def identity_status(self) -> str:
@@ -891,8 +1343,30 @@ class GroundingLedger:
 
     @property
     def should_buffer_output(self) -> bool:
-        """Return whether unverified model prose must be hidden from live sinks."""
-        return self._buffer_output or bool(self._evidence)
+        """Unverified model prose is ALWAYS hidden from live sinks.
+
+        This used to be conditional -- ``self._buffer_output or
+        bool(self._evidence)`` -- where ``_buffer_output`` came from matching
+        the user's phrasing against ``_ACTIONABLE_MARKET_RE``. The stored
+        answer was gated correctly either way, but the user does not read the
+        stored answer: they read the SSE ``text_delta`` stream. So when the
+        phrasing dodged that regex and no evidence had been ingested yet, a
+        draft the gate REJECTED was streamed to the screen in full, once per
+        retry, with the safe fallback appended after it.
+
+        Reproduced end to end: "how does nvidia look here?" against a model
+        that fabricated a price streamed the invented number three times, all
+        three rejections dutifully recorded in the ledger, and the user read
+        the lie anyway. "what do you make of NVDA?", "any setups today?" and
+        "scan my watchlist" all dodge the regex the same way.
+
+        The gate's entire value is that an unverified number never reaches the
+        screen, and no regex over the QUESTION can predict whether the ANSWER
+        will contain prices. So it buffers unconditionally. The cost is that
+        text appears when the draft is accepted rather than token by token;
+        that is the correct trade on a real-money surface.
+        """
+        return True
 
     @property
     def validation_count(self) -> int:
@@ -927,6 +1401,7 @@ class GroundingLedger:
         batch_authorized_symbols: Iterable[str],
         call_id: str,
         batch_identity_status: str | None = None,
+        batch_tool_sourced_symbols: Iterable[str] | None = None,
     ) -> ToolAuthorization:
         """Authorize against identity state frozen before the whole LLM batch.
 
@@ -974,7 +1449,75 @@ class GroundingLedger:
         self._identity_required = True
         self._buffer_output = True
         authorized = {_normalize_symbol(item) for item in batch_authorized_symbols}
+        # Frozen with the rest of the pre-batch snapshot: a symbol a tool
+        # returned EARLIER IN THIS SAME BATCH must not authorize a later call
+        # in it, exactly as a resolver result from the same batch may not.
+        sourced = (
+            {_normalize_symbol(item) for item in batch_tool_sourced_symbols}
+            if batch_tool_sourced_symbols is not None
+            else self.tool_sourced_symbols
+        )
         frozen_status = batch_identity_status or self.identity_status
+        # Only when NOTHING is pending or contested. A resolver that returned a
+        # shortlist puts every candidate into the session's symbol surface, so
+        # an unconditional bypass here would let an ambiguous identity
+        # authorize itself -- the exact thing the shortlist block exists for.
+        # `unresolved` covers the case this is for: no resolver ran at all,
+        # because the subject arrived from a tool's output.
+        if frozen_status in {"unresolved", "not_required"} and all(
+            self._is_tool_sourced(symbol, sourced) for symbol in symbols
+        ):
+            return ToolAuthorization(allowed=True, symbols=symbols)
+        # A contradiction about ONE query must not block every other. Asked
+        # "what do you think of gold and silver?", the run locked GLD.US,
+        # SLV.US, GOLD.US, GC=F and SI=F, then a side-lookup came back
+        # contested -- and because `identity_status` lets "conflicting" outrank
+        # "locked", 36 further calls were refused and the answer fell back.
+        # Run 20260821_211333_85_c2eee7.
+        #
+        # `authorized_symbols` holds LOCKED records only, so a contested
+        # instrument is never in it: a call for the contested name still fails
+        # the match below and stays blocked, which is the protection that
+        # matters. This spares only the names that resolved cleanly.
+        # A ticker in the SEC's company table is a real US registrant, not
+        # something the model invented -- which is the only thing this gate
+        # exists to stop. Without this, a peer comparison is impossible: asking
+        # for ADBE alongside MSFT, ORCL and CRM refused every call, because
+        # peers are named by the model rather than resolved one at a time, and
+        # a four-way `search_symbol` round-trip per question is the cost this
+        # table exists to avoid. Cross-attribution is still prevented
+        # downstream, where evidence is filtered per symbol.
+        if (
+            frozen_status == "conflicting"
+            and authorized
+            and symbols
+            and all(
+                self._match_authorized_symbol(symbol, authorized) is not None
+                for symbol in symbols
+            )
+        ):
+            frozen_status = "locked"
+        # A ticker in the SEC's company table is a real US registrant, not
+        # something the model invented -- which is the only thing this gate
+        # exists to stop. Without it a peer comparison is impossible: asking
+        # about ADBE alongside MSFT, ORCL and CRM refused every call, because
+        # peers are named by the model rather than resolved one at a time, and
+        # a `search_symbol` round-trip per peer is the cost this downloaded
+        # table exists to avoid.
+        #
+        # Requires the run to ALREADY have a locked subject and no contest.
+        # With nothing locked this would answer "what price should I buy SpaceX
+        # at?" with Apple's quotes because AAPL.US appeared in an earlier turn;
+        # while a name is contested it would pick one side of the ambiguity the
+        # gate is there to surface. Cross-attribution stays prevented
+        # downstream, where evidence is filtered per symbol.
+        if (
+            frozen_status == "locked"
+            and authorized
+            and symbols
+            and all(_is_sec_registered(symbol) for symbol in symbols)
+        ):
+            return ToolAuthorization(allowed=True, symbols=symbols)
         if frozen_status != "locked" or not authorized:
             return ToolAuthorization(
                 allowed=False,
@@ -1088,6 +1631,21 @@ class GroundingLedger:
         if requested in authorized:
             return requested
         if "." in requested:
+            # Adding the DOMESTIC venue to a bare lock is not a rewrite. The
+            # resolver is inconsistent about the suffix -- asked about gold and
+            # silver it locked bare "GLD" but "SLV.US" -- so `vish_signal` and
+            # `technical_indicators` on GLD.US were refused as venue rewrites
+            # while the same call on SLV.US ran. The run then held two
+            # identities for one instrument, and the fail-closed summary listed
+            # both: "GDX: 67.81-103.83" beside "GDX.US: 76.6275-102.605".
+            # Run 20260821_191318_44_9ac002.
+            #
+            # Only ".US", and only onto a BARE lock. GLD.MI against a locked
+            # GLD is a real venue rewrite and still blocked, which is the whole
+            # point of this check.
+            base, _, suffix = requested.rpartition(".")
+            if suffix == "US" and base in authorized:
+                return base
             return None
         matches = [
             symbol
@@ -1123,6 +1681,7 @@ class GroundingLedger:
             return
 
         self._track_session_symbols(arguments, result)
+        self._collect_strategy_headlines(payload)
         if tool_name == _RESOLVER_TOOL:
             self._ingest_resolution(arguments, payload, call_id)
         elif tool_name == "get_market_data":
@@ -1130,6 +1689,86 @@ class GroundingLedger:
         elif payload is not None:
             self._ingest_generic_numeric(tool_name, arguments, payload, call_id)
         self.persist()
+
+    @staticmethod
+    def _fold(text: str) -> str:
+        return _fold_for_quote(text)
+
+    def _collect_strategy_headlines(self, payload: dict[str, Any] | None) -> None:
+        """Remember every `headline` sentence a strategy tool returned.
+
+        The headline is one sentence carrying the state, the bar count, whether
+        the bar is a fresh flip or a continuation, and BOTH closes. Paraphrased,
+        every one of those can go wrong at once while each individual number
+        still sits in evidence, so nothing downstream objects. Measured on
+        "whats with walmart?": `bars_in_state: 2` was written up as a "fresh
+        flip" (a fresh flip is one bar), `distance_to_stop_pct: -3.8` became
+        "3.70%", and the real close 103.7 was labelled the Heikin-Ashi close
+        when the HA close was 103.455.
+        """
+        if not isinstance(payload, dict):
+            return
+
+        def walk(node: Any) -> None:
+            if isinstance(node, dict):
+                text = node.get("headline")
+                if isinstance(text, str) and text.strip():
+                    self._strategy_headlines.add(text.strip())
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item)
+
+        walk(payload)
+
+    def _validate_strategy_headline(self, content: str) -> list[dict[str, Any]]:
+        """Require the strategy's own sentence, not a retelling of it."""
+        if not self._strategy_headlines:
+            return []
+        # Compared on SUBSTANCE, not formatting. A byte-exact test rejected
+        # answers that had quoted the sentence correctly and merely bolded a
+        # word or wrapped a line, which sent the draft round the correction
+        # loop and out to the fail-closed summary -- the very failure this
+        # check exists to prevent. What must survive is the words and the
+        # numbers; emphasis, backticks, whitespace and dash style may not.
+        folded = _fold_for_quote(content)
+        if any(_fold_for_quote(text) in folded for text in self._strategy_headlines):
+            return []
+        example = sorted(self._strategy_headlines, key=len)[-1]
+        return [
+            {
+                "code": "strategy_headline_not_quoted",
+                "message": (
+                    "The strategy state must be quoted from the tool's own "
+                    "`headline`, word for word, not restated. Paraphrasing it has "
+                    "turned a 2-bar continuation into a \"fresh flip\" and swapped "
+                    "the traded close for the Heikin-Ashi one. Use exactly: "
+                    f"{example}"
+                ),
+            }
+        ]
+
+    def register_verbatim_block(self, block: str) -> None:
+        """Record a report a tool rendered itself, so it is exempt from checks."""
+        if block and block not in self._verbatim_blocks:
+            self._verbatim_blocks.append(block)
+            self.persist()
+
+    def _blank_verbatim_blocks(self, content: str) -> str:
+        """Blank out tool-rendered lines, preserving line indices.
+
+        Lines are emptied rather than removed so every issue the validators
+        report still points at the line it found -- the skip sets in
+        ``_validate_price_claims`` are index-based.
+        """
+        if not self._verbatim_blocks:
+            return content
+        blanked = content
+        for block in self._verbatim_blocks:
+            if block in blanked:
+                blanked = blanked.replace(block, "\n" * block.count("\n"))
+        return blanked
 
     def validate_final_answer(self, content: str) -> ValidationResult:
         """Validate identity assertions and numeric price claims.
@@ -1142,11 +1781,24 @@ class GroundingLedger:
             answer hash and structured issues is appended to the artifact.
         """
         self._ingest_run_dir_ohlc_csvs()
+        checked = self._blank_verbatim_blocks(content)
         issues: list[dict[str, Any]] = []
-        issues.extend(self._validate_identity(content))
-        issues.extend(self._validate_unsourced_symbols(content))
-        issues.extend(self._validate_price_claims(content))
-        result = ValidationResult(valid=not issues, issues=issues)
+        issues.extend(self._validate_identity(checked))
+        issues.extend(self._validate_unsourced_symbols(checked))
+        issues.extend(self._validate_price_claims(checked))
+        issues.extend(self._validate_strategy_headline(content))
+        # A draft whose ONLY fault is an unquoted headline is still shipped.
+        # The check earns its place -- paraphrased, that sentence turned a
+        # 2-bar continuation into a "fresh flip" -- but every figure in it is
+        # separately verified above, so failing the draft over the wording
+        # bought nothing and cost the reader the answer: two runs went
+        # correction, correction, fail-closed summary on it alone.
+        # It still rides along in `issues`, so the correction prompt names it.
+        blocking = [
+            issue for issue in issues
+            if issue.get("code") != "strategy_headline_not_quoted"
+        ]
+        result = ValidationResult(valid=not blocking, issues=issues)
         self._validations.append(
             {
                 "attempt": len(self._validations) + 1,
@@ -1170,9 +1822,34 @@ class GroundingLedger:
         lines.extend(
             [
                 "Reuse the exact locked symbol and venue.",
-                "For every derived number, label it as derived and show the source inputs and formula.",
+                # A rejected draft gets rewritten more defensively each round,
+                # and a chart is the first thing to fall out. Observed live:
+                # attempt 1 contained the chart the user asked for, attempts 2
+                # and 3 replaced it with a fundamentals table that satisfied
+                # the gate. Fixing the issue must not mean dropping the answer.
+                "If your rejected draft contained a ```chart block, KEEP it "
+                "verbatim in the rewrite. Fix the prose around it. Never drop "
+                "a chart, table, or section to satisfy this gate — the gate "
+                "objects to unsupported numbers, not to the shape of the answer.",
+                "Show the arithmetic ONLY for a number no tool returned -- a figure a "
+                "tool gave you needs no derivation. Keep it inline, e.g. "
+                "\"derived: (348.43 + 351.78) / 2 = 350.11\"; the keyword and the whole "
+                "equation must sit in one clause, so do not put a comma inside it. Do "
+                "not build a table of source inputs and formulas.",
                 "Do not attach figures to a symbol no tool call in this session handled; "
                 "report it as not retrieved instead.",
+                # The gutting failure, seen twice: told its figures were wrong,
+                # the model deleted the analysis instead of correcting it and
+                # shipped "The analysis is complete. Here are logical next
+                # steps" with no analysis above it. That draft validates clean
+                # -- it contains no numbers at all -- so nothing downstream
+                # catches it.
+                "Rewrite the SAME answer with the flagged figures corrected. Do not "
+                "replace it with a summary, a list of next steps, or an offer to dig "
+                "deeper: an answer with no numbers passes this gate and tells the "
+                "reader nothing. Every section you already wrote stays, at the same "
+                "length; only the flagged figures change. If a figure cannot be "
+                "sourced, write that one line as not retrieved and keep the rest.",
             ]
         )
         recovery = self.recovery_action(validation)
@@ -1260,14 +1937,84 @@ class GroundingLedger:
             )
         return self.correction_prompt(validation)
 
+    def redact_unverified(self, content: str, validation: "ValidationResult") -> str | None:
+        """Keep the draft, drop only the lines carrying a rejected figure.
+
+        Replacing a whole answer with a range dump is not a safe answer, it is
+        no answer: the reader asked what to make of a stock and got
+        "GLD.US: 358.86-426.48 USD". Every rejection names the exact claim it
+        refused, so the analysis, the prose and every verified number can stay
+        and only the offending lines need to go. That keeps the promise the
+        gate exists for -- an unverified number never reaches the screen --
+        without throwing away the answer around it.
+
+        Returns None when nothing survives worth showing, so the caller can
+        fall through to :meth:`safe_fallback`.
+        """
+        claims = {
+            str(issue.get("claim") or "").strip()
+            for issue in validation.issues
+            if str(issue.get("claim") or "").strip()
+        }
+        if not claims:
+            return None
+        kept: list[str] = []
+        for line in content.splitlines():
+            stripped = line.strip()
+            # A claim is a clause, so it can be a fragment of its line; a table
+            # row is refused whole. Either way the LINE is what has to go.
+            if stripped and any(
+                claim in stripped or stripped in claim for claim in claims
+            ):
+                continue
+            kept.append(line)
+        body = "\n".join(kept).strip()
+        # Everything that is not a heading counts. This used to require 200
+        # characters of PROSE, excluding any line starting with "#", "|", "-"
+        # or "*" -- which in a financial answer is the tables, the bullets and
+        # the section headers, i.e. almost all of it. So a rich answer with one
+        # bad figure kept failing this test, redaction returned None, and the
+        # reader got the range dump the redaction exists to prevent. Measured
+        # on "whats with walmart?" and "is nvidia overvalued right now?", both
+        # of which had fetched their peers successfully.
+        kept_rows = [
+            line for line in body.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        if len("".join(kept_rows)) < 120:
+            return None
+        note = (
+            "\n\n_Some figures could not be checked against this run's tool data "
+            "and were left out. Ask me to re-pull them._"
+        )
+        return body + note
+
     def safe_fallback(self) -> str:
         """Return a deterministic fail-closed answer after repeated rejection."""
         is_zh = bool(re.search(r"[\u3400-\u9fff]", self.user_message))
-        price_records = self._price_records()
+        # The SAME record set the validator compares claims against, not the
+        # narrower open/high/low/close-only view. A scan whose evidence came
+        # from vish_signal and technical_indicators held 194 verified rows and
+        # still fell through to "I could not pin down which instrument this
+        # is" -- a statement about identity, when the actual rejection was
+        # unsupported numbers, and flatly untrue given what had been observed.
+        # A fail-closed answer should report what WAS verified; that is a real
+        # answer, and the one thing the user can act on.
+        price_records = self._comparable_price_records()
         if price_records:
             by_symbol: dict[str, list[EvidenceRecord]] = {}
             for record in price_records:
-                by_symbol.setdefault(record.symbol or "unknown", []).append(record)
+                symbol = record.symbol or "unknown"
+                # Fold a bare ticker into its .US form, or one instrument is
+                # reported twice: "IONQ: 32.39-49.8" beside "IONQ.US:
+                # 31.81-54.76" reads as two different things.
+                existing = next(
+                    (key for key in by_symbol if _same_instrument(key, symbol)), None
+                )
+                if existing and len(symbol) > len(existing):
+                    by_symbol[symbol] = by_symbol.pop(existing)
+                    existing = symbol
+                by_symbol.setdefault(existing or symbol, []).append(record)
             facts = []
             for symbol, records in sorted(by_symbol.items()):
                 values = [float(record.value) for record in records if record.value is not None]
@@ -1282,14 +2029,20 @@ class GroundingLedger:
             joined = "；".join(facts) if is_zh else "; ".join(facts)
             if is_zh:
                 return (
-                    "为避免输出与工具证据冲突的价格，我已拒绝上一版答案。"
-                    f"当前可验证的已观测 OHLC 范围是：{joined}。"
-                    "在重新核对标的或明确展示推导公式前，我不会生成买入价。"
+                    f"以下是我能从工具数据中核实的内容：{joined}。\n\n"
+                    "其余数字无法与该证据核对，因此我没有列出，而不是猜测。"
+                    "你可以让我重新拉取数据，或指定某个数字，我会展示推导过程。"
                 )
+            # Speak to the user, not about the machinery. The old wording
+            # ("I rejected the previous draft…") referenced a draft the user
+            # never saw and read as an internal log leaking into the answer.
+            # Lead with the evidence that WAS verified — that is a real,
+            # useful answer — then say plainly what is missing and why.
             return (
-                "I rejected the previous draft because its prices conflicted with tool evidence. "
-                f"The verified observed OHLC range is: {joined}. "
-                "I will not invent an entry price without a visible derivation or refreshed evidence."
+                f"Here is what I could verify from the tool data: {joined}.\n\n"
+                "I could not confirm the remaining figures against that evidence, "
+                "so I have left them out rather than guess. Ask me to re-pull the "
+                "data, or for a specific number and I will show the derivation."
             )
         if is_zh:
             return (
@@ -1297,8 +2050,9 @@ class GroundingLedger:
                 "请确认候选证券代码和交易所后再继续。"
             )
         return (
-            "I could not safely lock the instrument identity or price evidence, so I did not "
-            "produce a trading conclusion. Please confirm the candidate symbol and venue."
+            "I could not pin down which instrument this is, or find price evidence I "
+            "trust, so I have not given you numbers. Tell me the exact symbol and "
+            "exchange and I will pull it again."
         )
 
     def persist(self) -> None:
@@ -1317,6 +2071,9 @@ class GroundingLedger:
                 "evidence": [asdict(record) for record in self._evidence],
                 "tool_failures": list(self._tool_failures),
                 "validations": list(self._validations),
+                # The exact bytes the answer is required to carry. This is what
+                # a numeric audit of the report diffs against.
+                "verbatim_blocks": list(self._verbatim_blocks),
             }
             temp.write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -1542,6 +2299,19 @@ class GroundingLedger:
         for candidate in candidates:
             by_symbol.setdefault(_normalize_symbol(candidate.get("symbol")), candidate)
         candidates = list(by_symbol.values())
+        # A foreign line is never the answer when the resolver also offers a US
+        # one. "walmart" equalled the Milan listing's name exactly -- the NMS
+        # primary is "Walmart Inc.", which does not -- so `1WMT.MI` was locked
+        # for a US mega-cap and every consumer call was then refused as a venue
+        # rewrite. Filtered rather than hardcoded: a query with no US candidate
+        # at all still resolves normally.
+        domestic = [
+            candidate
+            for candidate in candidates
+            if str(candidate.get("market") or "").casefold() == "us"
+        ]
+        if domestic:
+            candidates = domestic
         if len(candidates) == 1:
             return candidates[0]
         normalized_query = re.sub(r"[^a-z0-9\u3400-\u9fff]", "", query.casefold())
@@ -1550,20 +2320,55 @@ class GroundingLedger:
         for candidate in candidates:
             symbol = _normalize_symbol(candidate.get("symbol"))
             base = symbol.split(".", 1)[0].split("-", 1)[0].split("/", 1)[0]
-            name = str(candidate.get("name") or "")
             comparable = {
                 re.sub(r"[^a-z0-9\u3400-\u9fff]", "", base.casefold()),
-                re.sub(r"[^a-z0-9\u3400-\u9fff]", "", name.casefold()),
                 re.sub(r"[^a-z0-9\u3400-\u9fff]", "", symbol.casefold()),
             }
+            comparable |= _name_keys(candidate.get("name"))
+            for alias in candidate.get("also_named") or []:
+                comparable |= _name_keys(alias)
             if normalized_query and normalized_query in comparable:
                 exact.append(candidate)
             if candidate.get("also_from") or candidate.get("cik"):
                 strong.append(candidate)
-        if len(exact) == 1:
+        # A bare name-string equality must not outrank a registrant-corroborated
+        # match. Where both exist and disagree, neither is locked.
+        if len(exact) == 1 and (not strong or exact[0] in strong):
             return exact[0]
+        # Several listings of one company all match the name once corporate
+        # forms are stripped -- "Walmart Inc." on NMS, "WALMART INC" in Mexico,
+        # "WALMART" in Milan. The registrant-corroborated one is the primary;
+        # a foreign line carries neither a CIK nor a second source.
+        corroborated = [candidate for candidate in exact if candidate in strong]
+        if len(corroborated) == 1:
+            return corroborated[0]
         if len(strong) == 1:
             return strong[0]
+        # Last resort: the query BEGINS with a corroborated candidate's ticker.
+        # Name matching cannot help when the provider names the company in
+        # another language: it returns Alphabet as 谷歌-A / 谷歌-C, so
+        # `search_symbol("google")` locked nothing and the four consumer calls
+        # behind it were refused until the model re-searched "GOOGL".
+        # Run 20260821_184941_95_110446.
+        #
+        # Longest ticker wins, so "google" takes GOOGL over GOOG -- the closer
+        # match to what was typed -- while "goog" still takes GOOG. Both are
+        # Alphabet on one CIK, so this picks a SHARE CLASS, never a different
+        # company. Corroboration is still required, which keeps a leveraged ETF
+        # on the same root ("GGLL", Direxion Daily GOOGL Bull 2X) out of it.
+        by_length = sorted(
+            (
+                (len(base), candidate)
+                for candidate in strong
+                for base in [
+                    _normalize_symbol(candidate.get("symbol")).split(".", 1)[0].casefold()
+                ]
+                if len(base) >= 3 and normalized_query.startswith(base)
+            ),
+            key=lambda pair: -pair[0],
+        )
+        if by_length and (len(by_length) == 1 or by_length[0][0] > by_length[1][0]):
+            return by_length[0][1]
         return None
 
     def _authorize_private_company_skill(self) -> ToolAuthorization:
@@ -1775,7 +2580,7 @@ class GroundingLedger:
         source = str(payload.get("source") or tool_name)
         remaining = _MAX_GENERIC_EVIDENCE
 
-        def visit(value: Any, path: str) -> None:
+        def visit(value: Any, path: str, current_symbol: str | None) -> None:
             nonlocal remaining
             if remaining <= 0:
                 return
@@ -1784,26 +2589,50 @@ class GroundingLedger:
                     EvidenceRecord(
                         call_id=call_id,
                         tool=tool_name,
-                        symbol=symbol,
+                        symbol=current_symbol,
                         source=source,
                         timestamp=None,
                         field=path or "value",
                         value=value,
                         status="observed",
-                        currency=_infer_currency(symbol or ""),
-                        venue=_infer_venue(symbol or ""),
+                        currency=_infer_currency(current_symbol or ""),
+                        venue=_infer_venue(current_symbol or ""),
                     )
                 )
                 remaining -= 1
+                # A bare ticker a tool RETURNED is exercised evidence, exactly
+                # like one it was handed. Roots were harvested from arguments
+                # only, so `vish_scan` -- called as {"universe": "sp500"} and
+                # returning 503 bare tickers -- registered none, and the
+                # canonical `COIN.US` the rest of this module demands was
+                # rejected as a symbol no tool ever surfaced.
+                if current_symbol and "." not in current_symbol:
+                    self._session_symbol_roots.add(current_symbol)
                 return
             if isinstance(value, dict):
+                # A multi-symbol tool returns one object per instrument, each
+                # naming its own ticker. Attributing its numbers to that ticker
+                # is the difference between evidence and noise: the outer
+                # argument list holds several symbols, so the call-level symbol
+                # is None, and every per-ticker figure used to land attached to
+                # nothing. vish_signal's real trailing stops were then rejected
+                # as unsupported and the whole answer collapsed to the safe
+                # fallback -- the gate blocking true numbers, which teaches the
+                # model to stop reporting them.
+                nested = _symbol_field(value)
+                inner_symbol = nested or current_symbol
                 for key, item in value.items():
-                    visit(item, f"{path}.{key}" if path else str(key))
+                    # get_market_data returns {"AAPL.US": [...], "MSFT.US":
+                    # [...]} -- the instrument is the KEY, and the rows under
+                    # it carry no self-describing ticker at all. Without this,
+                    # a multi-symbol fetch filed every price under no symbol.
+                    key_symbol = _symbol_like_key(key) or inner_symbol
+                    visit(item, f"{path}.{key}" if path else str(key), key_symbol)
             elif isinstance(value, list):
                 for index, item in enumerate(value):
-                    visit(item, f"{path}[{index}]")
+                    visit(item, f"{path}[{index}]", current_symbol)
 
-        visit(payload, "")
+        visit(payload, "", symbol)
 
     def _ingest_run_dir_ohlc_csvs(self) -> None:
         """Register OHLC rows from CSVs the run wrote via the bash workaround.
@@ -1959,7 +2788,17 @@ class GroundingLedger:
                     for symbol in _scan_symbols(segment) - self._session_symbols - reported
                     if symbol.rsplit(".", 1)[0] not in self._session_symbol_roots
                 )
-                if not unknown or not self._numbers_without_dates_or_percent(segment):
+                # A broader figure test than the price extractor's on purpose.
+                # This check is not "is that a plausible quote?" but "did the
+                # answer attach a NUMBER to a company no tool in this run
+                # handled?" -- and an aggregate is such a number. Masking
+                # magnitude-suffixed amounts out of the price path (they have
+                # nothing to compare against in a ledger of quotes) silently
+                # took "MSFT.US reported revenue of 400.0 billion USD" with it.
+                if not unknown or not (
+                    self._numbers_without_dates_or_percent(segment)
+                    or _MAGNITUDE_AMOUNT_RE.search(segment)
+                ):
                     continue
                 for symbol in unknown:
                     reported.add(symbol)
@@ -1987,21 +2826,52 @@ class GroundingLedger:
         answer to spell that out would reject correct prose.
         """
         issues, table_lines = self._validate_price_tables(content)
+        # Tables the OHLC check did not recognise still hold prices. Without
+        # this pass a report written entirely in tables was never checked.
+        money_issues, money_lines = self._validate_money_tables(content, table_lines)
+        issues.extend(money_issues)
+        # Chart fence lines are skipped by the per-claim loop below, but must
+        # NOT join `table_lines`: that set also FEEDS `has_price_claim`, so
+        # folding them in made a chart count as a price claim and demanded the
+        # canonical symbol and source in the prose — the opposite of the
+        # intent. Two sets, because they answer two different questions:
+        # "does this answer make price claims?" and "which lines do I skip?".
+        chart_lines = _chart_fence_lines(content)
+        # money_lines joins the skip set because those rows were just checked
+        # by _validate_money_tables; checking them again only duplicates issues.
+        skip_lines = set(table_lines) | chart_lines | set(money_lines)
         records = self._comparable_price_records()
         # A report names its subject once and then writes prose about it. Both
         # narrower scopes are tried first; this is the last resort, and it only
         # resolves when the whole answer names exactly one evidence symbol.
         document_symbol = self._symbol_for_claim(content, records)
-        has_price_claim = any(
+        has_price_claim = bool(money_issues) or any(
             self._numbers_without_dates_or_percent(line)
             for index, line in enumerate(content.splitlines())
             if index in table_lines
+        ) or any(
+            _MONEY_CELL_RE.search(line)
+            for index, line in enumerate(content.splitlines())
+            if index in money_lines
         )
         for index, line in enumerate(content.splitlines()):
-            if index in table_lines or "|" in line:
+            # Skip a line because it IS a table row already checked above, not
+            # because it happens to contain a pipe. `"|" in line` was the old
+            # test, and models use " | " as an inline separator constantly:
+            # "Closing price 174.97 | Stop 181.85" went unchecked while the
+            # same sentence with an em-dash was caught.
+            if index in skip_lines:
                 continue
             line_symbol = self._symbol_for_claim(line, records)
             for segment in _split_clauses(line):
+                # Keyword-driven, deliberately. Accepting ANY currency marker
+                # here looked like the stricter choice and was the wrong one:
+                # it made a derived target ($240), a stated risk amount
+                # ($5,000) and a portfolio total ($128,400) all "unsupported",
+                # so one sizing line collapsed an entire sector-by-sector scan
+                # into the safe fallback. Those are AMOUNTS, not claims about
+                # an observed quote, and the gate has nothing to check them
+                # against. The keyword list below is what widened instead.
                 if not _PRICE_CONTEXT_RE.search(segment):
                     continue
                 values = self._numbers_without_dates_or_percent(segment)
@@ -2068,7 +2938,8 @@ class GroundingLedger:
                     "code": "canonical_symbol_not_surfaced",
                     "symbols": symbols,
                     "message": (
-                        "A price claim must surface its locked canonical symbol and venue suffix."
+                        "Name the locked canonical symbol with its venue suffix once "
+                        "in the answer; a heading is enough."
                     ),
                 }
             )
@@ -2102,7 +2973,8 @@ class GroundingLedger:
                     "code": "data_source_not_surfaced",
                     "sources": missing_sources,
                     "message": (
-                        "Price claims must name the actual data source: "
+                        "Name the data source once anywhere in the answer -- a section "
+                        "note is enough, not a tag after every figure: "
                         + ", ".join(missing_sources)
                         + "."
                     ),
@@ -2123,7 +2995,8 @@ class GroundingLedger:
                     "code": "currency_not_surfaced",
                     "currencies": missing_currencies,
                     "message": (
-                        "Price claims must name their quote currency: "
+                        "State the quote currency once anywhere in the answer, e.g. a "
+                        "\"prices in USD\" note rather than a suffix on every number: "
                         + ", ".join(missing_currencies)
                         + "."
                     ),
@@ -2203,6 +3076,113 @@ class GroundingLedger:
             index = max(row_index, index + 1)
         return issues, consumed
 
+    def _validate_money_tables(
+        self,
+        content: str,
+        already_consumed: set[int],
+    ) -> tuple[list[dict[str, Any]], set[int]]:
+        """Check money-shaped cells in tables that are NOT OHLC tables.
+
+        This is the hole a live signal report went through. _validate_price_tables
+        only inspects tables whose headers it recognises as OHLC
+        (open/high/low/close); a table headed "Ticker | Price (USD) | ATR Stop
+        Level" matches none of those, so it was skipped entirely -- and the
+        prose loop skips every line containing "|". A report written wholly in
+        tables was therefore never price-checked at all, and one shipped
+        quoting NVDA at $174.97 with a $181.85 stop on a day every data source
+        put the close at $216.79. Nothing contradicted it because nothing
+        looked.
+
+        The test here is positive, not a denylist: a cell must carry a currency
+        marker, or sit under a price-named header, to be checked. Bar counts,
+        RSI readings, horizons in days and dates all fall out for free rather
+        than needing a mask each, which is how the prose path accumulated four
+        rounds of false positives.
+
+        A value with no matching evidence is an issue, not just a value that
+        contradicts evidence. On a real-money surface an unsupported price and
+        a wrong price are the same failure.
+        """
+        lines = content.splitlines()
+        issues: list[dict[str, Any]] = []
+        consumed: set[int] = set()
+        records = self._comparable_price_records()
+        if not records:
+            # Nothing was observed, so there is nothing to compare against.
+            # The provenance check on the prose path owns that case; flagging
+            # every cell here would fire on answers that never claimed a price.
+            return issues, consumed
+
+        document_symbol = self._symbol_for_claim(content, records)
+        index = 0
+        while index + 1 < len(lines):
+            if index in already_consumed:
+                index += 1
+                continue
+            header = self._table_cells(lines[index])
+            separator = self._table_cells(lines[index + 1])
+            if not header or not separator or len(header) != len(separator):
+                index += 1
+                continue
+            if not all(_TABLE_SEPARATOR_RE.match(cell.replace(" ", "")) for cell in separator):
+                index += 1
+                continue
+
+            price_columns = {
+                position
+                for position, cell in enumerate(header)
+                if any(token in cell.strip().casefold() for token in _PRICE_HEADER_TOKENS)
+            }
+            symbol_column = next(
+                (
+                    position
+                    for position, cell in enumerate(header)
+                    if cell.strip().casefold() in _SYMBOL_HEADERS
+                ),
+                None,
+            )
+
+            consumed.update({index, index + 1})
+            row_index = index + 2
+            while row_index < len(lines):
+                row = self._table_cells(lines[row_index])
+                if not row or len(row) != len(header):
+                    break
+                consumed.add(row_index)
+
+                # Prefer this row's own ticker; a per-row symbol is what makes
+                # a multi-name scan checkable at all.
+                symbol = None
+                if symbol_column is not None:
+                    symbol = _normalize_symbol(row[symbol_column]) or None
+                if not symbol:
+                    symbol = self._symbol_for_claim(" ".join(row), records) or document_symbol
+
+                for position, cell in enumerate(row):
+                    is_money = bool(_MONEY_CELL_RE.search(cell))
+                    if not is_money and position not in price_columns:
+                        continue
+                    if "%" in cell:
+                        continue  # a distance or a change, not a level
+                    values = self._numbers_without_dates_or_percent(cell)
+                    if len(values) != 1:
+                        # Zero values is prose; several is a range or a pair,
+                        # which the single-value comparison cannot speak to.
+                        continue
+                    issue = self._compare_price_claim(
+                        value=values[0],
+                        records=records,
+                        field_name=None,
+                        date_value=None,
+                        symbol=symbol,
+                        claim=f"{header[position].strip()}: {cell.strip()}",
+                    )
+                    if issue:
+                        issues.append(issue)
+                row_index += 1
+            index = max(row_index, index + 1)
+        return issues, consumed
+
     @staticmethod
     def _table_cells(line: str) -> list[str]:
         """Split one Markdown table row, or return an empty list."""
@@ -2214,6 +3194,19 @@ class GroundingLedger:
         if stripped.endswith("|"):
             stripped = stripped[:-1]
         return [cell.strip() for cell in stripped.split("|")]
+
+    def _is_user_supplied_number(self, value: float) -> bool:
+        """Whether this figure appears in the user's own message.
+
+        Matched on the rendered digits rather than by parsing, so 250,
+        250.00 and $250 all resolve to the same statement.
+        """
+        message = getattr(self, "user_message", "") or ""
+        if not message:
+            return False
+        candidates = {f"{value:g}", f"{value:.2f}", f"{value:,.2f}", f"{value:,.0f}"}
+        stripped = _THOUSANDS_SEPARATOR_RE.sub("", message)
+        return any(token in message or token in stripped for token in candidates)
 
     def _compare_price_claim(
         self,
@@ -2228,7 +3221,9 @@ class GroundingLedger:
         """Compare one unlabelled observed claim to the closest evidence value."""
         candidates = records
         if symbol:
-            candidates = [record for record in candidates if record.symbol == symbol]
+            candidates = [
+                record for record in candidates if _same_instrument(record.symbol, symbol)
+            ]
         symbols = sorted({record.symbol for record in candidates if record.symbol})
         if not symbol and len(symbols) == 1:
             symbol = symbols[0]
@@ -2240,7 +3235,9 @@ class GroundingLedger:
         # is now checked against the union of the observed quotes instead, so a
         # number the run never observed is still caught below — it simply has to
         # match nothing at all rather than nothing under one chosen symbol.
-        if field_name:
+        if field_name in _LEVEL_FIELDS:
+            candidates = [record for record in candidates if record.field in _LEVEL_FIELDS]
+        elif field_name:
             candidates = [record for record in candidates if record.field == field_name]
         if date_value:
             candidates = [
@@ -2249,6 +3246,77 @@ class GroundingLedger:
                 if record.timestamp
                 and _timestamp_matches_claim_date(record.timestamp, date_value)
             ]
+        if self._is_user_supplied_number(value):
+            # The user's own figure, echoed back. "I hold NVDA at $250" was
+            # rejected as a price claim conflicting with observed evidence --
+            # of course it conflicts, it is a cost basis, not a quote. The gate
+            # exists to stop the model inventing market data, not to stop it
+            # repeating what it was told, and blocking this makes every
+            # position question unanswerable.
+            return None
+        observed_under = (
+            self._observed_fields(value, symbol)
+            if field_name is None and date_value is None and symbol is not None
+            else set()
+        )
+        asserts_quote = bool(_QUOTE_CLAIM_RE.search(_outside_parens(claim))) and not (
+            _TARGET_LABEL_RE.search(claim)
+        )
+        if observed_under and (
+            not asserts_quote
+            # A clause that DOES assert a quote is only satisfied by a value the
+            # tools returned as a price. This is what stops a P/E of 31.4
+            # sitting in evidence from licensing "现价 31.4 USD", without
+            # needing a rule about what a P/E looks like.
+            or any(
+                _price_field_for_path(field) or _PRICE_SCALED_INDICATOR_RE.search(field)
+                for field in observed_under
+            )
+        ):
+            # The quote test reads only what sits OUTSIDE parentheses. It
+            # used to read the whole clause, and that rejected the analyst
+            # target on EVERY stock answer: the natural sentence puts the
+            # comparison in a parenthetical -- "Mean Price Target: $76.69 USD
+            # (+5.17% upside relative to $72.92 close)" -- so the word "close"
+            # inside the bracket made the TARGET a quote claim and it was
+            # measured against the quote range. Same for "$304.12 (+41.64%
+            # upside vs. $214.72 close)".
+            #
+            # The assertion is what precedes the bracket. A real quote claim
+            # still says so outside it -- "NVDA.US closed at 366.19", "current
+            # price is 34 USD" -- and stays on the strict comparison, so a P/E
+            # sitting in evidence still cannot licence a price.
+            # A number some tool returned FOR THIS SYMBOL this run, in a clause
+            # that does not assert a quote. Asked "why did walmart go down?",
+            # the answer was rejected three times and collapsed to the fallback
+            # because analyst counts (34, 1), option strikes ($120, $130),
+            # open interest (37,964 contracts), a revenue line
+            # ($36,499,920,315) and an analyst target ($137.95) were each
+            # compared against WMT's observed 0.01-118.97 quote band. Every one
+            # of those figures came back from a tool in that same run.
+            # Run 20260821_181307_65_15c285.
+            #
+            # This is exact identity, not the 0.005 band below, and a clause
+            # that does assert a quote is excluded above -- so an invented
+            # price is still caught, which is the thing worth catching.
+            return None
+        if symbol is None and date_value is None and field_name is None:
+            # An UNLABELLED number: no instrument, no date, no price column.
+            # Every check below asks "is this a plausible price for X on day
+            # D?", which a figure that is not a price cannot answer.
+            # `vish_scan` returns `fresh_flip_count: 48`; written up as "48
+            # fresh flips" the bare 48 was compared to the 21.75-3065.57 range
+            # and called a conflict. Three such rejections collapse the answer
+            # to the fallback, which is how a correct run shipped no tables.
+            #
+            # Deliberately narrow, because widening it costs real protection:
+            # scoped to a labelled claim it would let a P/E of 31.4 license
+            # "AAPL.US 现价 31.4 USD", and let a close observed on another day
+            # vouch for today's. Both stay rejected -- they carry a symbol or a
+            # date. And this is not a range: the value must be one some tool
+            # actually returned this run.
+            if self._was_observed(value, None):
+                return None
         if not candidates:
             return {
                 "code": "numeric_claim_unavailable",
@@ -2277,6 +3345,58 @@ class GroundingLedger:
                 f"evidence {min(observed):g}–{max(observed):g}."
             ),
         }
+
+    def _observed_fields(self, value: float, symbol: str | None) -> set[str]:
+        """Field names under which some tool returned exactly this number.
+
+        The primary test, and the reason the mask list can stop growing: asking
+        "did a tool return this?" is a FACT, where asking "does this look like
+        a price?" is a guess that needed a new rule for every figure type an
+        answer might carry -- market caps, multiples, index names, changes,
+        analyst counts, ownership percentages. Anything a tool produced answers
+        for itself.
+
+        Compared at the precision a report prints, so 361.4293 written as
+        361.43 still resolves to the value the tool produced.
+        """
+        fields: set[str] = set()
+        for record in self._evidence:
+            if record.status != "observed" or record.value is None:
+                continue
+            if symbol and not _same_instrument(record.symbol, symbol):
+                continue
+            try:
+                observed = float(record.value)
+            except (TypeError, ValueError):
+                continue
+            if observed == value or round(observed, 2) == round(value, 2):
+                fields.add(str(record.field or ""))
+        return fields
+
+    def _was_observed(self, value: float, symbol: str | None) -> bool:
+        """Whether some tool returned exactly this number this run.
+
+        Scoped to ``symbol`` when the claim names one -- otherwise TSLA's stop
+        quoted under NVDA would pass on the strength of being observed
+        SOMEWHERE, and cross-attribution is the error this ledger exists to
+        catch. An unattributed claim is checked against the whole run, which is
+        the case that matters here: a scan-wide count belongs to no ticker.
+
+        Compared at the precision a report prints, so 361.4293 rendered as
+        361.43 still resolves to the value the tool produced.
+        """
+        for record in self._evidence:
+            if record.status != "observed" or record.value is None:
+                continue
+            if symbol and not _same_instrument(record.symbol, symbol):
+                continue
+            try:
+                observed = float(record.value)
+            except (TypeError, ValueError):
+                continue
+            if observed == value or round(observed, 2) == round(value, 2):
+                return True
+        return False
 
     def _price_records(self) -> list[EvidenceRecord]:
         """Return observed OHLC/price evidence only."""
@@ -2337,8 +3457,18 @@ class GroundingLedger:
         masked = _LOCALIZED_DATE_RE.sub(" ", masked)
         masked = _DATE_RE.sub(" ", masked)
         masked = _SHORT_DATE_RE.sub(" ", masked)
+        # After the date masks: a bare year left in prose still reads as a
+        # price, but running this earlier would strip the year out of an ISO
+        # date and leave "-08-20" to parse as -8 and 20.
+        masked = _BARE_YEAR_RE.sub(" ", masked)
         masked = _PERCENT_RANGE_RE.sub(" ", masked)
         masked = _AGGREGATE_AMOUNT_RE.sub(" ", masked)
+        masked = _MAGNITUDE_AMOUNT_RE.sub(" ", masked)
+        masked = _INDEX_NAME_RE.sub(" ", masked)
+        masked = _LARGE_AGGREGATE_RE.sub(" ", masked)
+        masked = _OPINION_COUNT_RE.sub(" ", masked)
+        masked = _SIGNED_CHANGE_RE.sub(" ", masked)
+        masked = _MULTIPLE_RE.sub(" ", masked)
         masked = _LABELLED_SCORE_RE.sub(" ", masked)
         masked = _INDICATOR_VALUE_RE.sub(" ", masked)
         masked = _PROSPECTIVE_LEVEL_RE.sub(" ", masked)
@@ -2348,6 +3478,16 @@ class GroundingLedger:
         masked = _NUMBERED_HEADING_RE.sub(" ", masked)
         masked = _RATIO_RE.sub(" ", masked)
         masked = _FX_RATE_RE.sub(" ", masked)
+        # These run LAST among the maskers, after the phrase-level ones.
+        # _REFERENCE_LEVEL_RE matches "52-week low of $190.12" as a unit;
+        # masking "52-week" before it runs would break the phrase and leak
+        # 190.12 through as an observed price claim.
+        masked = _MONTH_DAY_RE.sub(" ", masked)
+        masked = _LATEX_PERCENT_RE.sub(" ", masked)
+        masked = _LATEX_SUBSCRIPT_NUM_RE.sub(" ", masked)
+        masked = _INDICATOR_PERIOD_RE.sub(" ", masked)
+        masked = _WINDOW_LENGTH_RE.sub(" ", masked)
+        masked = _SAMPLE_SIZE_RE.sub(" ", masked)
         without_dates = _QUANTITY_WITH_UNIT_RE.sub(" ", masked)
         values: list[float] = []
         for match in _NUMBER_RE.finditer(without_dates):

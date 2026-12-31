@@ -198,7 +198,11 @@ describe("RunDetail page", () => {
 
     await screen.findByText("Accessible run");
     expect(screen.getByText("Completed")).toHaveClass("sr-only");
-    expect(screen.getByRole("heading", { level: 1, name: "Portfolio · Accessible run" })).toHaveClass("text-xl", "font-semibold");
+    // A long run title is clamped rather than pushing the header open. It
+    // wraps to two lines on a phone and truncates to one from sm up — a bare
+    // `truncate` cut the title mid-word on a 375px screen.
+    expect(screen.getByRole("heading", { level: 1, name: "Portfolio · Accessible run" }))
+      .toHaveClass("line-clamp-2", "sm:truncate", "font-normal");
     expect(screen.getByText("RUN accessible")).toHaveClass("font-mono", "text-[10px]");
     expect(screen.getByRole("tablist")).toBeInTheDocument();
 

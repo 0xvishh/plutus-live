@@ -115,11 +115,15 @@ class SessionStore:
         shutil.rmtree(session_dir, ignore_errors=True)
         return True
 
-    def list_sessions(self, limit: int = 50) -> List[Session]:
-        """List all sessions in descending update-time order.
+    def list_sessions(self, limit: int = 50, title_prefix: str | None = None) -> List[Session]:
+        """List sessions in descending update-time order.
 
         Args:
             limit: Maximum number of sessions to return.
+            title_prefix: When given, keep only sessions whose title starts
+                with it. Applied BEFORE the limit, so a caller looking for one
+                kind of session cannot be crowded out of the window by newer
+                sessions of another kind.
 
         Returns:
             List of Session objects.
@@ -143,6 +147,8 @@ class SessionStore:
                     session_dir.name,
                     exc,
                 )
+        if title_prefix:
+            sessions = [s for s in sessions if (s.title or "").startswith(title_prefix)]
         sessions.sort(key=lambda s: s.updated_at, reverse=True)
         return sessions[:limit]
 

@@ -39,6 +39,11 @@ except ImportError:
     OpenAIOmit = None  # type: ignore
 
 try:
+    from openai.types.chat.chat_completion_message import ChatCompletionMessage
+except ImportError:
+    ChatCompletionMessage = None  # type: ignore
+
+try:
     import httpx
 except ImportError:
     httpx = None  # type: ignore
@@ -514,7 +519,37 @@ if ChatOpenAI is not None:
                 if isinstance(tool_call, dict):
                     tool_call.pop("extra_content", None)
 
+        @staticmethod
+        def _fill_missing_choice_messages(choices: Any) -> None:
+            """Normalize a truncated choice into an empty assistant message.
+
+            Gemini 2.5 Flash on Vertex AI spends reasoning tokens *before*
+            content; when the reasoning-token budget runs out first, the API
+            returns a choice with only ``finish_reason``/``index`` -- no
+            ``message`` at all. Both the stock ``_create_chat_result`` below
+            (``_convert_dict_to_message(res["message"])``) and ``_capture``'s
+            caller index ``choice["message"]``/``choice.message``
+            unconditionally, so an unfilled choice crashed every such turn.
+
+            Normalizing here, once, before ``super()._create_chat_result``
+            runs, fixes both call sites in one place: a truncated response is
+            a legitimate API outcome, not a crash. ``finish_reason`` lives on
+            the same choice and is read separately, so it is untouched.
+            """
+            for choice in choices or ():
+                if isinstance(choice, dict):
+                    if choice.get("message") is None:
+                        choice["message"] = {"role": "assistant", "content": ""}
+                elif getattr(choice, "message", None) is None:
+                    choice.message = ChatCompletionMessage(role="assistant", content="")
+
         def _create_chat_result(self, response, generation_info=None):  # type: ignore[override]
+            choices = (
+                response.get("choices")
+                if isinstance(response, dict)
+                else getattr(response, "choices", None)
+            )
+            self._fill_missing_choice_messages(choices)
             result = super()._create_chat_result(response, generation_info)
             raw = response if isinstance(response, dict) else response.model_dump()
             for gen, choice in zip(result.generations, raw["choices"]):
@@ -1032,6 +1067,15 @@ def _sync_provider_env() -> None:
         os.environ.pop("OPENAI_API_KEY", None)
         return
 
+    if provider == "vertex":
+        # Credential is minted (not read) in build_llm — see vertex_auth.py.
+        # Nothing static to sync here, and syncing would otherwise leak the
+        # capabilities' "no key configured" fallback into OPENAI_API_KEY.
+        os.environ.pop("OPENAI_API_BASE", None)
+        os.environ.pop("OPENAI_BASE_URL", None)
+        os.environ.pop("OPENAI_API_KEY", None)
+        return
+
     creds = get_llm_credentials(provider, get_env_config().llm.langchain_model_name)
     api_key = creds["api_key"]
     base_url = creds["base_url"]
@@ -1304,6 +1348,26 @@ def build_llm(*, model_name: Optional[str] = None, callbacks: Any = None) -> Any
                     "VIBE_TRADING_DEEPSEEK_ADAPTER=native requires langchain-deepseek"
                 )
 
+    vertex_credentials: dict[str, str] | None = None
+    if provider == "vertex":
+        from src.providers.vertex_auth import mint_vertex_token, vertex_base_url
+
+        adc_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()  # noqa: env-gate — vertex credential path
+        project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()  # noqa: env-gate — vertex project id
+        location = os.getenv("GOOGLE_CLOUD_LOCATION", "").strip() or "global"  # noqa: env-gate — vertex region
+        if not project:
+            raise RuntimeError(
+                "GOOGLE_CLOUD_PROJECT is not set. Set it to your GCP project id to "
+                "use the vertex provider."
+            )
+        # Raises VertexCredentialError (named, actionable) at construction
+        # time when the ADC file is missing/unreadable — before any request
+        # goes out — so a caller can fail over instead of 500ing.
+        vertex_credentials = {
+            "api_key": mint_vertex_token(adc_path),
+            "base_url": vertex_base_url(project, location),
+        }
+
     if ChatOpenAI is None:
         raise RuntimeError("langchain-openai is not installed")
     # MiniMax requires temperature in (0.0, 1.0] — clamp to 0.01 when the
@@ -1323,7 +1387,7 @@ def build_llm(*, model_name: Optional[str] = None, callbacks: Any = None) -> Any
     # Moonshot/DeepSeek official APIs emit reasoning by default and ignore this field.
     configured_responses_api = get_env_config().llm.langchain_use_responses_api
     use_responses_api = uses_responses_api(provider, configured_responses_api)
-    creds = get_llm_credentials(provider, name)
+    creds = vertex_credentials or get_llm_credentials(provider, name)
     api_key = creds["api_key"]
     _validate_authorization_credential(
         api_key,

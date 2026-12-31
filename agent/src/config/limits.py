@@ -10,7 +10,20 @@ dependency on the others.
 from __future__ import annotations
 
 #: Maximum characters of a single tool result handed back to the model.
-TOOL_RESULT_LIMIT = 10_000
+#:
+#: Sized against the widest real request: a full S&P 500 scan. One
+#: ``vish_signal`` entry serialises to ~870 characters, so at the previous
+#: 10,000 the model received 11-13 tickers per call and spent its whole
+#: iteration budget getting nowhere near the index. Measured live on
+#: 2026-08-21 the agent covered 53 of ~500 names and said so in its own Data
+#: gaps section. 40,000 carries ~46 tickers per call, so the index fits in
+#: ~11 batches with budget left for sector, journal and bias work.
+#:
+#: The ceiling is context, not politeness: 40,000 characters is ~10k tokens,
+#: which is affordable for the few calls that actually return that much and
+#: is still far below the compaction thresholds in ``src.agent.loop``. Raising
+#: it further starts trading transcript headroom for tail rows nobody reads.
+TOOL_RESULT_LIMIT = 40_000
 
 _TRUNCATION_NOTICE = (
     "\n\n[TRUNCATED: {shown} of {total} characters delivered. The remainder was "

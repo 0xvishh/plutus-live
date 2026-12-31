@@ -4,77 +4,118 @@
 
 @layer base {
   :root {
-    /* Light mode surfaces */
-    --background: 220 20% 98%;
-    --foreground: 220 20% 10%;
+    /* Pure white app. The chrome carries NO brand colour at all — hierarchy
+       comes from spacing and a two-step neutral grey, nothing else. Anything
+       tinted in the shell reads as decoration and makes the surface louder,
+       which is the opposite of the goal. */
+    --background: 0 0% 100%;
+    --foreground: 0 0% 8%;
     --card: 0 0% 100%;
-    --card-foreground: 220 20% 10%;
+    --card-foreground: 0 0% 8%;
 
-    /* Popover: a slightly elevated surface used for floating menus,
-       tooltips, and the language switcher dropdown. Falls back to a
-       solid white (light) or surface-1 (dark) so dropdowns never
-       appear transparent and let underlying content bleed through. */
+    /* Sidebar sits a hair off-white so it groups without needing a border. */
+    --sidebar: 0 0% 97.3%;
+
     --popover: 0 0% 100%;
-    --popover-foreground: 220 20% 10%;
+    --popover-foreground: 0 0% 8%;
 
-    /* Brand accent */
-    --primary: 27 90% 52%;
+    /* Black. Primary actions only — the send button, a confirm. Never the
+       nav, never a selected row: those use a neutral grey wash so nothing
+       in the chrome competes with the content. */
+    --primary: 0 0% 8%;
+    --primary-active: 0 0% 0%;
     --primary-foreground: 0 0% 100%;
 
-    --muted: 220 14% 92%;
-    --muted-foreground: 220 14% 46%;
-    --destructive: 0 84% 60%;
+    /* Selection / hover wash. Neutral, not tinted. */
+    --muted: 0 0% 94.5%;
+    --muted-foreground: 0 0% 42%;
+    --body: 0 0% 25%;
+    --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
-    --border: 220 14% 87%;
-    --radius: 0.5rem;
+    --border: 0 0% 92.5%;
+    --border-soft: 0 0% 95.5%;
+    --border-strong: 0 0% 85%;
+    --ring: 0 0% 8%;
+    --radius: 0.75rem;            /* 12px — controls read softer */
+    --radius-card: 1rem;          /* 16px — cards */
 
     /* Semantic colors */
-    --success: 142 71% 45%;
-    --danger: 0 84% 60%;
-    --warning: 38 92% 50%;
-    --info: 217 91% 60%;
+    --success: 164 63% 33%;       /* #1f8a65 */
+    --danger: 345 65% 49%;        /* #cf2d56 */
+    --warning: 38 85% 48%;
+    --info: 217 75% 52%;
+
+    /* Timeline palette — AI action stages. Scoped strictly to the working
+       trace and the scan plan; never system action colors or decoration. */
+    --stage-thinking: 18 55% 72%;  /* #dfa88f peach */
+    --stage-scanning: 124 27% 71%; /* #9fc9a2 mint */
+    --stage-reading: 212 50% 75%;  /* #9fbbe0 pastel blue */
+    --stage-writing: 270 42% 76%;  /* #c0a8dd lavender */
+    --stage-done: 36 59% 47%;      /* #c08532 warm gold */
+
+    /* No --shadow-* tokens: depth is hairline-only, never drop shadows. */
 
     /* Chart tokens */
-    --chart-grid: 220 14% 90%;
-    --chart-text: 220 14% 46%;
-    --chart-axis: 220 14% 80%;
-    --chart-compare-a: #3b82f6;
-    --chart-compare-b: #f59e0b;
+    --chart-grid: 45 12% 90%;
+    --chart-text: 45 6% 42%;
+    --chart-axis: 44 11% 79%;
+    --chart-compare-a: #8a6d2f;
+    --chart-compare-b: #3f6ea8;
   }
 
   .dark {
     /* Dark mode: 4-level surface system. Keep >=5 lightness points between
        adjacent surfaces — smaller deltas are indistinguishable on most
-       panels (sidebar vs main blended at 5%/8%). */
-    --background: 220 20% 5%;       /* bg-base */
-    --foreground: 220 10% 93%;
-    --card: 220 18% 10%;            /* surface-1 */
-    --card-foreground: 220 10% 93%;
+       panels (sidebar vs main blended at 5%/8%). Same warm hue family as
+       light mode (shifted from 30 to the cream family's 45-48). */
+    --background: 48 10% 8%;        /* bg-base */
+    --foreground: 48 12% 92%;
+    --card: 45 9% 13%;              /* surface-1 (+5 from background) */
+    --card-foreground: 48 12% 92%;
 
-    --popover: 220 18% 12%;         /* surface-1.5 (slightly lighter than card) */
-    --popover-foreground: 220 10% 93%;
+    --popover: 45 9% 17%;           /* surface-1.5 (slightly lighter than card) */
+    --popover-foreground: 48 12% 92%;
 
-    --primary: 27 90% 52%;
-    --primary-foreground: 0 0% 100%;
+    /* Inverted from light mode: the ink CTA becomes a bright one, because a
+       black button on a dark ground is invisible. Same idea, flipped. */
+    --primary: 48 12% 92%;
+    --primary-active: 48 12% 100%;  /* press state — brighter on dark */
+    --primary-foreground: 48 10% 8%;
 
-    --muted: 220 16% 16%;           /* surface-2 */
-    --muted-foreground: 220 10% 64%;
-    --destructive: 0 62% 50%;
+    --muted: 45 8% 20%;             /* surface-2 */
+    --muted-foreground: 45 6% 65%;
+    --body: 45 5% 78%;
+    --destructive: 345 65% 58%;
     --destructive-foreground: 0 0% 100%;
-    --border: 220 14% 24%;          /* surface-3 */
+    --border: 45 8% 27%;            /* surface-3 */
+    --border-soft: 45 8% 22%;
+    --border-strong: 45 9% 36%;
+    --ring: 48 12% 92%;
+    --radius: 0.5rem;
+    --radius-card: 0.75rem;
 
     /* Semantic colors */
-    --success: 142 71% 45%;
-    --danger: 0 62% 50%;
-    --warning: 38 92% 50%;
-    --info: 217 91% 60%;
+    --success: 164 63% 43%;
+    --danger: 345 65% 58%;
+    --warning: 38 85% 55%;
+    --info: 217 75% 62%;
+
+    /* Timeline palette — same hues as light, lightness raised ~8-10 points
+       so each stage stays legible and distinct against the dark --card. */
+    --stage-thinking: 18 55% 81%;
+    --stage-scanning: 124 27% 80%;
+    --stage-reading: 212 50% 84%;
+    --stage-writing: 270 42% 85%;
+    --stage-done: 36 59% 57%;
+
+    /* No --shadow-* tokens: depth is hairline-only, never drop shadows. */
 
     /* Chart tokens */
-    --chart-grid: 220 20% 14%;
-    --chart-text: 220 10% 55%;
-    --chart-axis: 220 20% 26%;
-    --chart-compare-a: #60a5fa;
-    --chart-compare-b: #fbbf24;
+    --chart-grid: 45 8% 20%;
+    --chart-text: 45 6% 65%;
+    --chart-axis: 45 9% 36%;
+    --chart-compare-a: #d8ae5c;
+    --chart-compare-b: #7aa6d8;
   }
 
   * { @apply border-border; }
@@ -85,11 +126,20 @@
   .prose th, .prose td { border: 1px solid hsl(var(--border)); }
   .prose tbody tr:nth-child(even) { background: hsl(var(--muted) / 0.3); }
 
-  /* Smooth scrollbar for webkit */
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 3px; }
-  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground)); }
+  ::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / 0.5); background-clip: content-box; }
+
+  ::selection { background: hsl(var(--primary) / 0.18); color: hsl(var(--foreground)); }
+  :root { accent-color: hsl(var(--primary)); caret-color: hsl(var(--primary)); }
+
+  :focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
 }
 
 /* Streaming pulse-slide animation for the "running" bar */
@@ -97,6 +147,35 @@
   0%   { transform: translateX(-100%); }
   50%  { transform: translateX(200%); }
   100% { transform: translateX(-100%); }
+}
+
+/* Native <select> chevron.
+   A native select paints the browser's own arrow flush against the control's
+   right border, ignoring the element's padding — on a full-width select the
+   value sits on the left and the glyph is jammed into the far corner, on a
+   different optical margin from every other control on the page. There are 21
+   native selects across 9 files, so this is one rule rather than 21 edits.
+
+   The arrow must be a background image: a select's children have to be
+   <option>, so no icon component can live inside it. Stroke is a fixed slate
+   because a data URI cannot read currentColor; this deployment is light-only
+   by brand commitment (PRODUCT.md). A dark theme would need a second URI.
+
+   `:not([multiple]):not([size])` is doing two jobs. It skips list-box selects,
+   which have no arrow to replace — and it raises specificity to (0,2,1) so the
+   end padding beats the `px-3`/`px-2` utility on the element. At plain
+   `select` the utility won and a long label ran under the chevron. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236B7079' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.7rem center;
+  background-size: 1rem 1rem;
+  padding-inline-end: 2rem;
+  /* A long option label ran under the chevron once the control was narrowed
+     into a half-width grid cell ("Weekdays (Mon-Fri)" collided with it). */
+  text-overflow: ellipsis;
 }
 
 .chat-scroll-container[data-streaming="true"] {
@@ -118,5 +197,69 @@
   .msg-enter { animation: none; }
 }
 
+/* Working-trace motion — the app's one authored moment. Used ONLY where the
+   agent is genuinely thinking; never as ambient decoration. */
+@keyframes trace-step-enter {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+}
+.trace-step-enter { animation: trace-step-enter 260ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@keyframes trace-breathe {
+  0%, 100% { opacity: 0.5; }
+  50%      { opacity: 1; }
+}
+.trace-breathe { animation: trace-breathe 1.6s ease-in-out infinite; }
+
+@keyframes value-settle {
+  from { opacity: 0; transform: scale(0.96); }
+}
+.value-settle { animation: value-settle 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .trace-step-enter,
+  .trace-breathe,
+  .value-settle { animation: none; }
+}
+
+/* Digits must not jitter between rows or across live updates. */
+.tabular { font-variant-numeric: tabular-nums; }
+
 /* RTL: mirror directional icons (chevrons, arrows) automatically */
 [dir="rtl"] .rtl\:flip-x { transform: scaleX(-1); }
+
+/* ---------------------------------------------------------------------------
+   Touch / iOS standalone. Everything below is deliberately unlayered so it
+   lands after @tailwind utilities and beats the per-element text-[14px] and
+   text-[15px] classes it needs to override.
+   --------------------------------------------------------------------------- */
+
+/* iOS Safari force-zooms the whole page whenever a focused field computes to
+   under 16px, and never zooms back out — that is the "why is it zoomed in"
+   symptom, not a viewport bug. The design's 13-15px fields all tripped it.
+   Raising them to 16px on touch is the only fix that does not disable
+   user-scalable, which would break pinch-zoom for anyone who needs it. */
+@media (hover: none) and (pointer: coarse) {
+  /* The two :not()s are load-bearing, not filler: they lift this to (0,2,1)
+     so it outranks the text-[15px] / text-[14px] utility classes on the
+     fields themselves. A bare `textarea` selector loses to any class. */
+  :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]) {
+    font-size: 16px;
+  }
+}
+
+/* Home-screen webapp has no browser chrome to absorb an overscroll, so the
+   rubber-band drags the whole app off the top of the screen. */
+@media (display-mode: standalone) {
+  html, body { overscroll-behavior-y: none; }
+}
+
+/* Momentum scrolling inside the chat transcript rather than the page. */
+.chat-scroll-container {
+  -webkit-overflow-scrolling: touch;
+  /* `contain` stops the scroll chaining to the page when the transcript hits
+     either end. Without it, flicking past the last message handed the gesture
+     to the document, which rubber-banded the whole column — so the composer
+     bar visibly slid with the drag while you were only trying to read. The
+     transcript now absorbs its own overscroll and the bar stays put. */
+  overscroll-behavior: contain;
+}

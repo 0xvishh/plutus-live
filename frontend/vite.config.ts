@@ -17,6 +17,11 @@ const PROXY_PATHS = [
   "/shadow-reports",
   "/scheduled-runs",
   "/options",
+  // Portfolio/Journal API prefix (src/api/plutus_routes.py). No SPA route
+  // shares this path -- /portfolio and /journal are the SPA routes -- so a
+  // plain proxy entry is enough, unlike /correlation and /options which
+  // need the HTML-fallback variant below.
+  "/plutus",
 ];
 
 export default defineConfig(({ mode }) => {

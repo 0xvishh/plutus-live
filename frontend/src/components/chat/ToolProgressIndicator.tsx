@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, type JSX } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, CheckCircle2, XCircle } from "lucide-react";
+import { Loader2, CircleDot } from "@/lib/icons";
 import { ProgressBar } from "@/components/chat/ProgressBar";
 import { localizeToolName } from "@/lib/tools";
 import type { ToolCallEntry } from "@/types/agent";
@@ -139,20 +139,24 @@ function ToolRow({ entries, eta }: RowProps): JSX.Element {
     if (value != null) elapsedSeconds = (elapsedSeconds ?? 0) + value;
   }
 
-  const icon = entry.status === "error"
-    ? <XCircle className="h-3 w-3 text-danger shrink-0" />
-    : entry.status === "ok"
-      ? <CheckCircle2 className="h-3 w-3 text-success shrink-0" />
-      : hasDeterminate
-        ? <ProgressRing current={progress!.current!} total={progress!.total!} />
-        : <Loader2 className="h-3 w-3 animate-spin text-primary shrink-0" />;
+  // A finished step gets a neutral dot, not a tick or a cross. Most "errors"
+  // here are the agent trying a spelling, a window or a symbol and moving on --
+  // ordinary control flow that the run recovers from. Marked with a red cross
+  // they read as a broken product, and the reader has no way to tell those
+  // apart from a failure that actually cost them something. What went wrong is
+  // still in the step's own detail text; only the alarm is gone.
+  const icon = entry.status === "error" || entry.status === "ok"
+    ? <CircleDot className="h-3.5 w-3.5 shrink-0 text-muted-foreground/40" />
+    : hasDeterminate
+      ? <ProgressRing current={progress!.current!} total={progress!.total!} />
+      : <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground/70" />;
 
   const localized = localizeToolName(entry.tool);
   const details = [...new Set(entries.map(detailFor).filter(Boolean))];
   const detailText = details.slice(0, 3).join(", ") + (details.length > 3 ? ` +${details.length - 3}` : "");
 
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center gap-x-2 gap-y-0.5 text-xs min-w-0">
+    <div className="group/step -mx-1.5 flex min-w-0 flex-col gap-x-2.5 gap-y-0.5 rounded-md px-1.5 py-[5px] text-xs transition-colors hover:bg-black/[0.025] sm:flex-row sm:items-center">
       {/* Primary row */}
       <div className="flex items-center gap-2 min-w-0">
         {icon}
@@ -163,12 +167,12 @@ function ToolRow({ entries, eta }: RowProps): JSX.Element {
           )}
         </span>
         {detailText && (
-          <span className="min-w-0 truncate text-muted-foreground/80">{detailText}</span>
+          <span className="min-w-0 truncate rounded bg-black/[0.045] px-1.5 py-[1px] font-mono text-[11px] text-muted-foreground">{detailText}</span>
         )}
         {elapsedSeconds != null && (
           <span
             aria-hidden="true"
-            className="ml-auto sm:ml-0 tabular-nums text-[10px] text-muted-foreground/70 shrink-0"
+            className="ms-auto shrink-0 tabular-nums text-[11px] text-muted-foreground/50"
           >
             {formatStepElapsed(elapsedSeconds)}
           </span>
@@ -178,7 +182,7 @@ function ToolRow({ entries, eta }: RowProps): JSX.Element {
       {(progress && (hasDeterminate || stage)) && (
         <div className="flex items-center gap-2 min-w-0 sm:flex-1">
           {stage && (
-            <span className="text-foreground text-xs shrink-0 truncate max-w-[40%]">{stage}</span>
+            <span className="text-label text-muted-foreground shrink-0 truncate max-w-[40%]">{stage}</span>
           )}
           {hasDeterminate && (
             <ProgressBar
@@ -193,7 +197,7 @@ function ToolRow({ entries, eta }: RowProps): JSX.Element {
           {eta != null && (
             <span
               aria-hidden="true"
-              className="text-[10px] text-muted-foreground/70 tabular-nums shrink-0"
+              className="text-label font-mono text-muted-foreground/70 tabular-nums shrink-0"
             >
               {t("toolProgress.etaSeconds" as never, { seconds: eta })}
             </span>
@@ -202,7 +206,7 @@ function ToolRow({ entries, eta }: RowProps): JSX.Element {
       )}
       {/* Tertiary row: message */}
       {message && (
-        <div className="text-[10px] text-muted-foreground/60 truncate min-w-0 sm:basis-full">
+        <div className="text-label text-muted-foreground/60 truncate min-w-0 sm:basis-full">
           {message}
         </div>
       )}
@@ -288,13 +292,18 @@ export const ToolProgressIndicator = memo(function ToolProgressIndicator({
   if (toolCalls.length === 0) return null;
 
   return (
-    <div className="min-w-0 space-y-1 border-s border-border/40 ps-3">
-      {rows.map((entries) => (
-        <ToolRow
+    <div className="min-w-0 space-y-px border-s border-border/50 ps-3">
+      {rows.map((entries, index) => (
+        <div
           key={entries[0].id}
-          entries={entries}
-          eta={etaById.get(entries[entries.length - 1].id) ?? null}
-        />
+          className="trace-step-enter"
+          style={{ animationDelay: `${Math.min(index, 8) * 40}ms` }}
+        >
+          <ToolRow
+            entries={entries}
+            eta={etaById.get(entries[entries.length - 1].id) ?? null}
+          />
+        </div>
       ))}
     </div>
   );

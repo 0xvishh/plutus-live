@@ -133,8 +133,18 @@ class DataLoader:
         if not stock_key:
             return None
 
-        # Try "day" first, then "qfqday" (forward-adjusted)
-        klines = stock_data[stock_key].get("qfqday") or stock_data[stock_key].get("day")
+        # Try "qfqday" (forward-adjusted) first, then fall back to raw "day"
+        # bars if Tencent has no qfq series for this symbol (e.g. some
+        # newly-listed stocks). The fallback silently switches the returned
+        # OHLCV from forward-adjusted to raw prices, so log when it fires.
+        klines = stock_data[stock_key].get("qfqday")
+        if not klines:
+            klines = stock_data[stock_key].get("day")
+            if klines:
+                logger.warning(
+                    "tencent: no qfqday series for %s, falling back to "
+                    "raw (unadjusted) day bars", code,
+                )
         if not klines:
             return None
 

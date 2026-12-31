@@ -51,6 +51,38 @@ class BaseTool(ABC):
         }
 
 
+# The registry never agreed on what to call a symbol: `get_financial_statements`
+# and `get_research_reports` want `code`, `get_options_chain` and
+# `get_sec_filings` want `ticker`, `etf_holdings` and `orderbook_depth` want
+# `symbol`. A model that guesses wrong gets "code must be a non-empty symbol
+# string" and no hint of the right spelling -- and then fills the gap from
+# memory. Asked about Adobe, one run lost `get_financial_statements` exactly
+# this way and reported a close of 366.11 against a real 276.03.
+#
+# Applied HERE rather than only in `run_tool`, so it covers the always-on tools
+# the model calls by name as well as the tail behind `find_tools`.
+_SYMBOL_ALIASES = (("code", "symbol", "ticker"), ("codes", "symbols", "tickers"))
+
+
+def rename_symbol_aliases(tool: Any, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Spell the symbol argument the way THIS tool declares it."""
+    properties = (getattr(tool, "parameters", None) or {}).get("properties") or {}
+    if not properties:
+        return arguments
+    renamed = dict(arguments)
+    for group in _SYMBOL_ALIASES:
+        declared = [name for name in group if name in properties]
+        if len(declared) != 1 or declared[0] in renamed:
+            continue
+        supplied = next(
+            (name for name in group if name in renamed and renamed[name] is not None),
+            None,
+        )
+        if supplied:
+            renamed[declared[0]] = renamed.pop(supplied)
+    return renamed
+
+
 class ToolRegistry:
     """Tool registry."""
 
@@ -75,7 +107,7 @@ class ToolRegistry:
         if not tool:
             return json.dumps({"status": "error", "error": f"Tool '{name}' not found"}, ensure_ascii=False)
         try:
-            return tool.execute(**params)
+            return tool.execute(**rename_symbol_aliases(tool, params))
         except Exception as exc:
             logger.exception("Tool %s failed", name)
             return json.dumps({

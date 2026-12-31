@@ -17,7 +17,6 @@ import i18n from '@/i18n';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
-  Layers,
   Search,
   Play,
   ArrowLeft,
@@ -26,8 +25,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   XCircle,
-  Library,
-} from "lucide-react";
+} from "@/lib/icons";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {
@@ -41,6 +39,7 @@ import {
 import { echarts } from "@/lib/echarts";
 import { getChartTheme } from "@/lib/chart-theme";
 import { useThemeDark } from "@/lib/theme-store";
+import { PageHeader, PageShell } from "@/components/common/PageHeader";
 
 /* ---------- Constants ---------- */
 
@@ -216,45 +215,57 @@ function BrowseView() {
   const visible = filtered.slice(0, visibleCount);
 
   return (
-    <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-8">
-      {/* Hero */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground uppercase tracking-wide">
-          <Layers className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.title")}
-        </div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          {loading
+    <PageShell>
+      <PageHeader
+        title={
+          loading
             ? i18n.t("alphaZoo.prebuiltAlphaLoading")
-            : i18n.t("alphaZoo.prebuiltAlpha", { count: total })}
-        </h1>
-        <p className="text-sm text-muted-foreground max-w-2xl">
-          {i18n.t("alphaZoo.browseDesc")}
-        </p>
-      </div>
+            : i18n.t("alphaZoo.prebuiltAlpha", { count: total })
+        }
+        description={i18n.t("alphaZoo.browseDesc")}
+      />
 
       {/* Zoo cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid auto-rows-fr grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {ZOO_CARDS.map((z) => {
           const active = zooFilter === z.id;
           return (
+            // No icon. The same book glyph sat on all five cards, so it
+            // distinguished nothing and only pushed the name down the card.
+            // The count leads instead — it is the one number that differs and
+            // the one a reader is actually scanning for.
             <button
               key={z.id}
               type="button"
+              aria-pressed={active}
               onClick={() => setZooFilter(active ? "" : z.id)}
               className={cn(
-                "text-left rounded-xl border border-border/60 bg-card p-4 space-y-2 shadow-sm transition",
-                "bg-none hover:bg-muted/60",
-                active && "border-primary/40 bg-primary/10 text-primary",
+                "flex h-full flex-col rounded-xl px-4 py-3.5 text-left transition-colors",
+                active
+                  ? "bg-foreground text-background"
+                  : "bg-black/[0.025] hover:bg-black/[0.05]",
               )}
             >
-              <div className="flex items-center justify-between">
-                <Library className="h-5 w-5 text-primary" aria-hidden="true" />
-                <span className="text-xs font-mono text-muted-foreground">
-                  {z.approxCount}
-                </span>
-              </div>
-              <h3 className="font-semibold text-sm leading-tight">{i18n.t("alphaZoo.zooCardTitle." + z.id as any)}</h3>
-              <p className="text-xs text-muted-foreground line-clamp-3">
+              <span
+                className={cn(
+                  "text-[22px] font-normal leading-none tracking-[-0.02em] tabular-nums",
+                  active ? "text-background" : "text-foreground",
+                )}
+              >
+                {z.approxCount}
+              </span>
+              <h3 className="mt-2.5 text-[13.5px] font-medium leading-snug">
+                {i18n.t("alphaZoo.zooCardTitle." + z.id as any)}
+              </h3>
+              {/* Clamped to two lines. These descriptions vary from one line to
+                  five, and with auto-rows-fr the longest one sets the height of
+                  all four — so an unclamped outlier makes the whole row tall. */}
+              <p
+                className={cn(
+                  "mt-1.5 line-clamp-2 text-[12.5px] leading-[1.5]",
+                  active ? "text-background/70" : "text-muted-foreground",
+                )}
+              >
                 {i18n.t("alphaZoo.zooCardDesc." + z.id as any)}
               </p>
             </button>
@@ -263,7 +274,7 @@ function BrowseView() {
       </div>
 
       {/* Filter bar */}
-      <div className="flex flex-col md:flex-row md:items-end gap-3 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
+      <div className="flex flex-col gap-2.5 rounded-xl border border-border/60 bg-card p-3 shadow-sm sm:p-4 md:flex-row md:items-end md:gap-3">
         <div className="flex-1 min-w-0">
           <label htmlFor="alpha-search" className="text-xs text-muted-foreground block mb-1">
             {i18n.t("alphaZoo.search")}
@@ -457,7 +468,7 @@ function BrowseView() {
           </div>
         )}
       </div>
-    </div>
+    </PageShell>
   );
 }
 
@@ -509,7 +520,7 @@ function DetailView({ alphaId }: DetailProps) {
         <Link to="/alpha-zoo" className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.backToAlphaZoo")}
         </Link>
-        <div className="rounded-xl border border-border/60 bg-card p-5 shadow-sm">
+        <div className="rounded-xl border border-border/60 bg-card p-4 sm:p-5 shadow-sm">
           <h2 className="font-semibold text-sm mb-1 flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-warning" aria-hidden="true" /> {i18n.t("alphaZoo.couldNotLoad")}
           </h2>
@@ -538,37 +549,32 @@ function DetailView({ alphaId }: DetailProps) {
     : `/alpha-zoo/bench?zoo=${encodeURIComponent(a.zoo)}&period=2020-2025`;
 
   return (
-    <div className="p-4 md:p-8 max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <Link
-          to="/alpha-zoo"
-          className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.backToAlphaZoo")}
-        </Link>
-        <button
-          type="button"
-          onClick={() => navigate(benchHref)}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition"
-        >
-          <Play className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.runBenchmark")}
-        </button>
-      </div>
+    <PageShell>
+      <Link
+        to="/alpha-zoo"
+        className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.backToAlphaZoo")}
+      </Link>
 
-      {/* Title */}
-      <div className="space-y-1">
-        <div className="flex items-center gap-2 flex-wrap">
-          <h1 className="font-mono text-2xl font-semibold tracking-tight">
-            {a.id}
-          </h1>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium">
-            {a.zoo}
-          </span>
-        </div>
-        {nickname && (
-          <p className="text-sm text-muted-foreground">{nickname}</p>
-        )}
-      </div>
+      <PageHeader
+        title={a.id}
+        description={nickname || undefined}
+        actions={
+          <>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium">
+              {a.zoo}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate(benchHref)}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition"
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.runBenchmark")}
+            </button>
+          </>
+        }
+      />
 
       {/* Formula */}
       <section className="space-y-2">
@@ -627,7 +633,7 @@ function DetailView({ alphaId }: DetailProps) {
           </pre>
         </details>
       </section>
-    </div>
+    </PageShell>
   );
 }
 
@@ -778,7 +784,7 @@ function BenchView() {
   const busy = status === "submitting" || status === "streaming";
 
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
+    <PageShell>
       <Link
         to="/alpha-zoo"
         className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
@@ -786,17 +792,7 @@ function BenchView() {
         <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.backToAlphaZoo")}
       </Link>
 
-      <div className="space-y-1">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground uppercase tracking-wide">
-          <Play className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.benchRunner")}
-        </div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          {i18n.t("alphaZoo.scoreZoo")}
-        </h1>
-        <p className="text-sm text-muted-foreground max-w-2xl">
-          {i18n.t("alphaZoo.scoreDesc")}
-        </p>
-      </div>
+      <PageHeader title={i18n.t("alphaZoo.scoreZoo")} description={i18n.t("alphaZoo.scoreDesc")} />
 
       {/* Form */}
       <form
@@ -897,7 +893,7 @@ function BenchView() {
 
       {/* Result */}
       {result && <ResultPanel result={result} />}
-    </div>
+    </PageShell>
   );
 }
 
@@ -1256,7 +1252,7 @@ function CompareView() {
   const busy = status === "submitting" || status === "streaming";
 
   return (
-    <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
+    <PageShell>
       <Link
         to="/alpha-zoo"
         className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
@@ -1264,17 +1260,7 @@ function CompareView() {
         <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.backToAlphaZoo")}
       </Link>
 
-      <div className="space-y-1">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground uppercase tracking-wide">
-          <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" /> {i18n.t("alphaZoo.headToHeadCompare")}
-        </div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          {i18n.t("alphaZoo.compareAlphas")}
-        </h1>
-        <p className="text-sm text-muted-foreground max-w-2xl">
-          {i18n.t("alphaZoo.compareDesc")}
-        </p>
-      </div>
+      <PageHeader title={i18n.t("alphaZoo.compareAlphas")} description={i18n.t("alphaZoo.compareDesc")} />
 
       <form onSubmit={startCompare} className="space-y-3 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
         <div>
@@ -1374,7 +1360,7 @@ function CompareView() {
       )}
 
       {result && <CompareResultPanel result={result} />}
-    </div>
+    </PageShell>
   );
 }
 

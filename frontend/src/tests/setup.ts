@@ -13,6 +13,19 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 } as unknown as typeof ResizeObserver;
 
+// jsdom doesn't implement IntersectionObserver (motion/react's useInView,
+// used by AnimatedNumber, needs it -- without this stub any component that
+// mounts an AnimatedNumber throws "IntersectionObserver is not defined").
+globalThis.IntersectionObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() { return []; }
+  root = null;
+  rootMargin = "";
+  thresholds: number[] = [];
+} as unknown as typeof IntersectionObserver;
+
 // jsdom doesn't implement matchMedia
 if (typeof window !== "undefined") {
   Object.defineProperty(window, "matchMedia", {

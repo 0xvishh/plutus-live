@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CandlestickChart, Loader2 } from "lucide-react";
+import { Loader2 } from "@/lib/icons";
 import { cn } from "@/lib/utils";
+import { PageHeader, PageShell } from "@/components/common/PageHeader";
 import { api } from "@/lib/api";
 import {
   buildPayoffRequest,
@@ -131,15 +132,8 @@ export function OptionsLab() {
     : dash;
 
   return (
-    <div className="flex w-full flex-col gap-4 p-6">
-      {/* Header */}
-      <div>
-        <div className="flex items-center gap-3">
-          <CandlestickChart className="h-6 w-6 text-primary" />
-          <h1 className="text-2xl font-bold">{t("options.title")}</h1>
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">{t("options.subtitle")}</p>
-      </div>
+    <PageShell>
+      <PageHeader title={t("options.title")} description={t("options.subtitle")} />
 
       {/* Builder + results */}
       <div className="grid gap-4 xl:grid-cols-3">
@@ -229,6 +223,6 @@ export function OptionsLab() {
       <OptionsChainTable referenceSpot={params.entry_spot} />
 
       <p className="pb-2 text-xs text-muted-foreground">{t("options.disclaimer")}</p>
-    </div>
+    </PageShell>
   );
 }

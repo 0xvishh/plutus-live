@@ -12,17 +12,16 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Download,
+  ArrowUp,
   Landmark,
   Loader2,
   Paperclip,
   Plus,
-  Send,
   Square,
   Target,
   Users,
   X,
-} from "lucide-react";
+} from "@/lib/icons";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { AgentActivity } from "@/stores/agent";
@@ -35,6 +34,12 @@ const CONNECTOR_CHECK_PROMPT =
   "List my trading connector profiles, show which one is selected, then check that selected connector. If it is not ready, tell me exactly what setup step is missing. Do not place or modify orders.";
 const CONNECTOR_PORTFOLIO_PROMPT =
   "Use the selected trading connector profile to summarize my account, positions, concentration, cash, and portfolio risk. Do not place or modify orders.";
+
+// One row shape for every item in the `+` menu, so the icons line up in a
+// single column and the hit target clears 44px on touch.
+const MENU_ITEM =
+  "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-body transition-colors hover:bg-black/[0.04] hover:text-foreground min-h-11";
+const MENU_ICON = "h-[18px] w-[18px] shrink-0";
 
 const ACCEPTED_FILE_TYPES =
   ".pdf,.docx,.xlsx,.xls,.pptx,.csv,.tsv,.txt,.md,.log,.json,.yaml,.yml,.toml,.html,.xml,.rst,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tiff";
@@ -54,14 +59,11 @@ interface Props {
   streaming: boolean;
   activityVerb?: AgentActivity["verb"];
   hasCompletedTurn: boolean;
-  showExport: boolean;
-  canExport: boolean;
   goalComposerActive: boolean;
   swarmPreset: { name: string; title: string } | null;
   panels?: ReactNode;
   onSubmit: (prompt: string, attachment: ComposerAttachment | null) => void;
   onCancel: () => void;
-  onExport: () => void;
   onStartGoal: () => void;
   onCancelGoal: () => void;
   onStartSwarm: () => void;
@@ -72,14 +74,11 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
   streaming,
   activityVerb,
   hasCompletedTurn,
-  showExport,
-  canExport,
   goalComposerActive,
   swarmPreset,
   panels,
   onSubmit,
   onCancel,
-  onExport,
   onStartGoal,
   onCancelGoal,
   onStartSwarm,
@@ -230,101 +229,13 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
         </div>
       )}
       <LiveRuntimeControl />
-      <div className="flex items-end gap-2 rounded-2xl border border-border/60 bg-background p-1.5 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(0,0,0,0.12)] transition-shadow focus-within:ring-2 focus-within:ring-primary/25 dark:bg-card">
-        <div className="relative" ref={uploadMenuRef}>
-          <button
-            ref={uploadMenuTriggerRef}
-            type="button"
-            onClick={() => setShowUploadMenu((previous) => !previous)}
-            disabled={streaming || uploading}
-            aria-haspopup="menu"
-            aria-expanded={showUploadMenu}
-            aria-controls="agent-more-options-menu"
-            className="w-10 h-10 rounded-full border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-40 shrink-0"
-            title={t("agent.moreOptions")}
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-          {showUploadMenu && (
-            <div
-              id="agent-more-options-menu"
-              role="menu"
-              className="absolute bottom-full left-0 mb-2 w-52 rounded-xl border bg-background/95 backdrop-blur-sm shadow-lg py-1 z-50"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  fileInputRef.current?.click();
-                  setShowUploadMenu(false);
-                }}
-                className="w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2"
-              >
-                <Paperclip className="h-4 w-4" />
-                {t("agent.uploadPdf")}
-              </button>
-              <div className="border-t my-1" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowUploadMenu(false);
-                  onStartGoal();
-                  inputRef.current?.focus();
-                }}
-                className="w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2"
-              >
-                <Target className="h-4 w-4" />
-                {t("agent.researchGoal")}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowUploadMenu(false);
-                  onStartSwarm();
-                  inputRef.current?.focus();
-                }}
-                className="w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2"
-              >
-                <Users className="h-4 w-4" />
-                {t("agent.agentSwarm")}
-              </button>
-              <div className="border-t my-1" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowUploadMenu(false);
-                  submitPrompt(CONNECTOR_CHECK_PROMPT);
-                }}
-                className="w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2"
-              >
-                <Landmark className="h-4 w-4" />
-                {t("agent.checkConnector")}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowUploadMenu(false);
-                  submitPrompt(CONNECTOR_PORTFOLIO_PROMPT);
-                }}
-                className="w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2"
-              >
-                <Landmark className="h-4 w-4" />
-                {t("agent.analyzePortfolio")}
-              </button>
-            </div>
-          )}
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={ACCEPTED_FILE_TYPES}
-          onChange={handleFileSelect}
-          className="hidden"
-        />
+      {/* A soft raised slab rather than an outlined box: the shadow does the
+          separating, so there is no hard rule to look at. Focus deepens the
+          lift instead of drawing a ring, which keeps the surface quiet. */}
+      <div className="flex flex-col rounded-[24px] bg-background px-3 pb-2 pt-1.5 shadow-[0_0_0_1px_rgba(0,0,0,0.05),0_2px_6px_rgba(0,0,0,0.04),0_12px_32px_-12px_rgba(0,0,0,0.10)] transition-shadow duration-200 focus-within:shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_4px_10px_rgba(0,0,0,0.05),0_16px_40px_-12px_rgba(0,0,0,0.14)] sm:rounded-[28px] sm:px-3.5 sm:pb-2.5 sm:pt-2">
+        {/* Row 1: the text itself, full width. Row 2: every control. This is
+            the reference's shape — the input gets the room, the controls sit
+            under it instead of squeezing it from both sides. */}
         <textarea
           ref={inputRef}
           value={input}
@@ -369,27 +280,116 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
           aria-label={t("agent.messageInputLabel")}
           aria-readonly={streaming}
           className={[
-            "min-h-[52px] flex-1 resize-none overflow-y-auto bg-transparent px-3 py-3 text-sm outline-none max-h-32",
+            // 56px of empty box before a character is typed cost a seventh of
+            // a 812px phone screen. It grows as you type either way.
+            "min-h-[40px] w-full resize-none overflow-y-auto bg-transparent px-1 pb-1.5 pt-1.5 text-[15px] leading-6 outline-none max-h-40 placeholder:text-muted-foreground/60 sm:min-h-[56px] sm:pb-2 sm:pt-2",
             streaming ? "cursor-not-allowed text-muted-foreground/70" : "",
           ].join(" ")}
           readOnly={streaming}
         />
-        {showExport && (
+        <div className="flex items-center gap-1">
+        <div className="relative" ref={uploadMenuRef}>
           <button
+            ref={uploadMenuTriggerRef}
             type="button"
-            onClick={onExport}
-            disabled={!canExport}
-            className="h-10 px-3 rounded-xl border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-30 disabled:pointer-events-none"
-            title={t("agent.exportChat")}
+            onClick={() => setShowUploadMenu((previous) => !previous)}
+            disabled={streaming || uploading}
+            aria-haspopup="menu"
+            aria-expanded={showUploadMenu}
+            aria-controls="agent-more-options-menu"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground disabled:opacity-40"
+            title={t("agent.moreOptions")}
           >
-            <Download className="h-4 w-4" />
+            <Plus className="h-4 w-4" />
           </button>
-        )}
+          {showUploadMenu && (
+            <div
+              id="agent-more-options-menu"
+              role="menu"
+              /* Generous rows, one rounded slab, soft elevation, and space
+                 between the three groups instead of a rule between every row. */
+              className="absolute bottom-full left-0 z-50 mb-2 w-[264px] rounded-2xl border border-border/60 bg-popover p-1.5 shadow-[0_2px_8px_rgba(0,0,0,0.06),0_16px_40px_-12px_rgba(0,0,0,0.18)]"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  fileInputRef.current?.click();
+                  setShowUploadMenu(false);
+                }}
+                className={MENU_ITEM}
+              >
+                <Paperclip className={MENU_ICON} />
+                {t("agent.uploadPdf")}
+              </button>
+              <div className="h-1.5" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowUploadMenu(false);
+                  onStartGoal();
+                  inputRef.current?.focus();
+                }}
+                className={MENU_ITEM}
+              >
+                <Target className={MENU_ICON} />
+                {t("agent.researchGoal")}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowUploadMenu(false);
+                  onStartSwarm();
+                  inputRef.current?.focus();
+                }}
+                className={MENU_ITEM}
+              >
+                <Users className={MENU_ICON} />
+                {t("agent.agentSwarm")}
+              </button>
+              <div className="h-1.5" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowUploadMenu(false);
+                  submitPrompt(CONNECTOR_CHECK_PROMPT);
+                }}
+                className={MENU_ITEM}
+              >
+                <Landmark className={MENU_ICON} />
+                {t("agent.checkConnector")}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowUploadMenu(false);
+                  submitPrompt(CONNECTOR_PORTFOLIO_PROMPT);
+                }}
+                className={MENU_ITEM}
+              >
+                <Landmark className={MENU_ICON} />
+                {t("agent.analyzePortfolio")}
+              </button>
+            </div>
+          )}
+        </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={ACCEPTED_FILE_TYPES}
+          onChange={handleFileSelect}
+          className="hidden"
+        />
+        <div className="flex-1" />
         {streaming ? (
           <button
             type="button"
             onClick={onCancel}
-            className="h-10 px-4 rounded-xl bg-destructive text-destructive-foreground text-sm font-medium hover:opacity-90 transition-opacity"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary-active"
             title={t("agent.stopGeneration")}
           >
             <Square className="h-4 w-4" />
@@ -398,15 +398,15 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
           <button
             type="submit"
             disabled={goalComposerActive ? !input.trim() : (!input.trim() && !attachment)}
-            className="h-10 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-medium disabled:opacity-40 hover:opacity-90 transition-opacity"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary-active active:scale-[0.97] disabled:opacity-25"
             title={t("agent.send")}
             aria-label={t("agent.send")}
           >
-            <Send className="h-4 w-4" />
+            <ArrowUp className="h-[18px] w-[18px]" />
           </button>
         )}
+        </div>
       </div>
-      <p className="px-1 text-[11px] text-muted-foreground">{t("agent.inputHint")}</p>
     </form>
   );
 }));

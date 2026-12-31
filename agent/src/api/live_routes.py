@@ -22,13 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sys as _sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,49 @@ class LiveRunnerControlRequest(BaseModel):
 
     broker: str = Field(..., min_length=1, max_length=64)
     session_id: Optional[str] = None
+
+
+# A bare hostname or IP literal. Rejects a URL, a host:port pair, and
+# anything with whitespace -- the three things a user actually pastes in
+# here when they expect an API-key style connection string.
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?"
+    r"(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*$"
+)
+
+
+class IBKRLocalConfigRequest(BaseModel):
+    """Where the operator's own TWS / IB Gateway socket lives.
+
+    There is no IBKR API key. The only settings a client may send are the
+    three that address a socket; ``extra="forbid"`` is load-bearing rather
+    than tidy:
+
+    - An IBKR username, password, or 2FA code belongs to TWS/Gateway and must
+      never transit this app. Sending one is a bug worth a 422, not a field
+      to silently drop.
+    - ``readonly`` stays out of a client's reach. This product has no
+      execution path and a live connection must not be able to grow one.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=7497, ge=1, le=65535)
+    client_id: int = Field(default=77, ge=0)
+    # Optional: derived from the port when omitted (see _profile_for_port).
+    profile: Optional[Literal["paper", "live-readonly"]] = None
+
+    @field_validator("host")
+    @classmethod
+    def _host_is_addressable(cls, value: str) -> str:
+        host = value.strip()
+        if not _HOSTNAME_RE.match(host):
+            raise ValueError(
+                "host must be a bare hostname or IP address (e.g. 127.0.0.1), "
+                "not a URL and not host:port"
+            )
+        return host
 
 
 class BrokerAuthState(BaseModel):
@@ -626,6 +670,46 @@ async def _drive_runner(runner: Any) -> None:
 # ============================================================================
 
 
+def _profile_for_port(port: int) -> str:
+    """Map a socket port onto an IBKR connector profile.
+
+    IBKR's own guard (``local._assert_profile``) rejects a paper profile that
+    resolves to a live account, so a live port stored under ``paper`` fails
+    every later read. An unrecognised port falls back to ``paper`` on purpose:
+    that guard then runs, and a wrong guess surfaces as a named mismatch
+    instead of an unlabelled live read.
+    """
+    from src.trading.connectors.ibkr import local as ibkr_local
+
+    for endpoint in ibkr_local.DEFAULT_ENDPOINTS:
+        if int(endpoint["port"]) == int(port):
+            return str(endpoint["profile"])
+    return "paper"
+
+
+def _ibkr_local_payload(config: Any, *, saved: bool) -> dict[str, Any]:
+    """Config + a freshly-taken diagnostic.
+
+    The status is always re-checked and never inferred from a successful
+    save: writing a port into a file says nothing about whether anything is
+    listening on it, and a setup panel that implies otherwise is the reason
+    users think the app is broken.
+    """
+    from src.trading.connectors.ibkr import local as ibkr_local
+
+    return {
+        "config": {
+            "host": config.host,
+            "port": config.port,
+            "client_id": config.client_id,
+            "profile": config.profile,
+            "readonly": config.readonly,
+        },
+        "saved": saved,
+        "status": ibkr_local.check_local_status(config),
+    }
+
+
 AuthDep = Callable[..., Awaitable[Any] | Any]
 
 
@@ -958,6 +1042,93 @@ def register_live_routes(
 
         report = h._check_connector_status(profile_id, force=force)
         return report
+
+    # --- IBKR local socket setup -------------------------------------------
+    #
+    # Lives here rather than in plutus_routes.py (whose Portfolio page is what
+    # triggers this UI) for two reasons: this is already the connector setup
+    # and diagnostics namespace -- /live/authorize and
+    # /live/connectors/{id}/verify are its neighbours -- and plutus_routes is
+    # documented GET-only, which a config write would quietly falsify.
+    #
+    # Both handlers are sync `def` on purpose. check_local_status opens real
+    # TCP sockets (a four-port scan, then an ib_async connect with an 8s
+    # timeout), so `async def` would park the whole event loop on a broker
+    # that is not answering. FastAPI runs a sync handler in its threadpool.
+
+    @app.get("/live/connectors/ibkr/local", dependencies=[Depends(require_auth)])
+    def get_ibkr_local_config_endpoint():
+        """Current local TWS / IB Gateway settings plus a live diagnostic.
+
+        There is no IBKR API key to return; this is a socket address and the
+        report of what is (and is not) ready at it.
+        """
+        from src.trading.connectors.ibkr import local as ibkr_local
+
+        saved = ibkr_local.config_path().exists()
+        try:
+            config = ibkr_local.load_config()
+        except ValueError as exc:
+            # A corrupt config file must not brick the one page that can fix
+            # it. Fall back to defaults and report it as unsaved.
+            logger.warning("ibkr local config unreadable, falling back to defaults: %s", exc)
+            config, saved = ibkr_local.IBKRLocalConfig(), False
+
+        return _ibkr_local_payload(config, saved=saved)
+
+    @app.put("/live/connectors/ibkr/local", dependencies=[Depends(require_auth)])
+    def save_ibkr_local_config_endpoint(payload: IBKRLocalConfigRequest):
+        """Persist host / port / client_id, then re-check what is reachable."""
+        from src.trading.connectors.ibkr import local as ibkr_local
+
+        config = ibkr_local.IBKRLocalConfig.from_mapping(
+            {
+                "host": payload.host,
+                "port": payload.port,
+                "client_id": payload.client_id,
+                "profile": payload.profile or _profile_for_port(payload.port),
+                "readonly": True,
+            }
+        )
+        try:
+            ibkr_local.save_config(config)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        return _ibkr_local_payload(config, saved=True)
+
+    # --- IBKR Client Portal Gateway status ---------------------------------
+    #
+    # The live path. The gateway runs on its own host and the agent reaches it
+    # over an SSH tunnel; nothing about it is configurable from the UI, so this
+    # is a GET and there is no sibling write. The panel that calls it exists to
+    # tell the operator whether the daily browser login is still good.
+    #
+    # Three booleans-worth of answer and no more: `check_cportal_status` already
+    # reports an account *count* rather than any account id, and this handler
+    # never widens that. No session cookie is ever in the report to begin with.
+    #
+    # Sync `def` for the same reason as the two handlers above: the check makes
+    # real HTTPS calls with a 10s timeout.
+
+    @app.get("/live/connectors/ibkr/cportal", dependencies=[Depends(require_auth)])
+    def get_ibkr_cportal_status_endpoint():
+        """Is the Client Portal Gateway reachable, and is the session logged in?"""
+        from src.trading.connectors.ibkr import cportal as ibkr_cportal
+
+        try:
+            report = ibkr_cportal.check_cportal_status()
+        except ValueError as exc:
+            # A corrupt config file must not turn the login panel into a 500 --
+            # unreachable-with-a-reason is the honest answer and still renders.
+            logger.warning("ibkr cportal status unavailable: %s", exc)
+            return {"reachable": False, "authenticated": False, "message": str(exc)}
+
+        return {
+            "reachable": bool(report.get("reachable")),
+            "authenticated": bool(report.get("authenticated")),
+            "message": report.get("error") or None,
+        }
 
     @app.post("/live/runner/start", dependencies=[Depends(require_auth)])
     async def start_runner_endpoint(payload: LiveRunnerControlRequest):

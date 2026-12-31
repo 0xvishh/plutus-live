@@ -242,6 +242,22 @@ def _fetch_yahoo_news(query: str, limit: int) -> list[dict[str, Any]]:
     ][:limit]
 
 
+def _is_bare_us_ticker(code: str) -> bool:
+    """Whether a suffix-less code is a US listing rather than a pair.
+
+    "GOOGL" and "BRK-B" are; "BTC-USDT" is not, and "600519" is ambiguous
+    across SH/SZ/BJ. The share-class tail is capped at two letters, which is
+    what separates BRK-B from a quote currency.
+    """
+    bare = code.strip().upper()
+    if not bare or "." in bare:
+        return False
+    head, dash, tail = bare.partition("-")
+    if dash and (not tail.isalpha() or len(tail) > 2):
+        return False
+    return head.isalpha() and 1 <= len(head) <= 5
+
+
 class StockNewsTool(BaseTool):
     """Read-only per-stock and global financial news headlines."""
 
@@ -353,6 +369,14 @@ class StockNewsTool(BaseTool):
         if suffix in _EM_SUFFIXES:
             return self._stock_via_eastmoney(code, query, limit)
         if suffix in _YAHOO_SUFFIXES:
+            return self._stock_via_yahoo(code, query, limit)
+        # A bare alphabetic ticker is a US listing. `_stock_via_yahoo` strips
+        # the suffix on the very next line, so the demand for one was pure
+        # gatekeeping -- and the always-on schemas of `technical_indicators`
+        # and `portfolio_risk_xray` both teach the bare spelling. A bare
+        # 6-DIGIT code stays an error: 600519 really is ambiguous across
+        # SH/SZ/BJ.
+        if not suffix and _is_bare_us_ticker(code):
             return self._stock_via_yahoo(code, query, limit)
         return self._error(
             f"unsupported market for code {code!r}; expected suffix in "

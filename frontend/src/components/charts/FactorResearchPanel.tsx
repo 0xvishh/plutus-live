@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { BarChart3, Grid3x3, LineChart, Sigma } from "lucide-react";
+import { BarChart3, Grid3x3, LineChart, Sigma } from "@/lib/icons";
 import { echarts } from "@/lib/echarts";
 import { getChartTheme } from "@/lib/chart-theme";
 import { useThemeDark } from "@/lib/theme-store";

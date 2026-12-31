@@ -57,19 +57,22 @@ export function OptionsPayoffChart({ curve, entrySpot, breakevens, height = 340 
       legend: {
         data: [pnlLabel],
         textStyle: { color: t.textColor, fontSize: 11 },
-        right: 60,
-        top: 4,
+        left: 0,
+        top: 0,
+        itemGap: 8,
       },
       toolbox: {
         feature: {
           saveAsImage: { title: "Save" },
           restore: { title: "Reset" },
         },
-        right: 8,
+        right: 0,
         top: 0,
+        itemSize: 13,
+        itemGap: 10,
         iconStyle: { borderColor: t.textColor },
       },
-      grid: { left: 8, right: 16, top: 36, bottom: 8, containLabel: true },
+      grid: { left: 8, right: 16, top: 42, bottom: 8, containLabel: true },
       xAxis: {
         type: "value",
         name: i18n.t("options.payoff.spot"),

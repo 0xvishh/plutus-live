@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { lazy, memo, Suspense, useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
-import { LayoutDashboard, Code2, FileText, Loader2 } from "lucide-react";
+import { LayoutDashboard, Code2, FileText, Loader2 } from "@/lib/icons";
 import { api } from "@/lib/api";
 import { AgentAvatar } from "./AgentAvatar";
 import { MetricsCard } from "./MetricsCard";

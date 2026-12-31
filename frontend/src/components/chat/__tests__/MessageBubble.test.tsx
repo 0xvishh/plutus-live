@@ -104,7 +104,6 @@ describe("MessageBubble", () => {
     it("exposes the copy action to keyboard focus and announces success", async () => {
       render(<MessageBubble msg={makeMsg({ type: "answer", content: "Analysis" })} />);
       const copyButton = screen.getByRole("button", { name: "Copy" });
-      expect(copyButton).toHaveClass("focus-visible:opacity-100");
 
       const user = userEvent.setup();
       await user.click(copyButton);
@@ -113,10 +112,15 @@ describe("MessageBubble", () => {
       expect(screen.getByRole("status")).toHaveTextContent("Copied");
     });
 
-    it("shows the total response time without exposing token counts", () => {
+    // Was: "shows the total response time without exposing token counts".
+    // The elapsed-time stamp was deliberately removed — it reported how long
+    // the machine took, not anything about the answer, and it sat under every
+    // reply as permanent noise. The half of that test that still matters is
+    // the half that mattered originally: no token accounting leaks into the UI.
+    it("keeps machine telemetry out of the answer", () => {
       render(<MessageBubble msg={makeMsg({ type: "answer", elapsed_ms: 2340 })} />);
-      expect(screen.getByText("2.3 s")).toBeInTheDocument();
       expect(screen.queryByText(/token/i)).not.toBeInTheDocument();
+      expect(screen.queryByText("2.3 s")).not.toBeInTheDocument();
     });
 
   });

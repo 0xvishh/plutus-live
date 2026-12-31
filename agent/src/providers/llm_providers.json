@@ -92,6 +92,16 @@
     "api_key_required": true
   },
   {
+    "name": "vertex",
+    "label": "Gemini (Vertex AI service account)",
+    "api_key_env": null,
+    "base_url_env": "VERTEX_BASE_URL",
+    "default_model": "google/gemini-3.6-flash",
+    "default_base_url": "https://aiplatform.googleapis.com/v1/projects/PROJECT/locations/global/endpoints/openapi",
+    "api_key_required": false,
+    "auth_type": "service_account"
+  },
+  {
     "name": "groq",
     "label": "Groq",
     "api_key_env": "GROQ_API_KEY",

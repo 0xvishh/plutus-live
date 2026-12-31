@@ -63,7 +63,7 @@ describe("ThinkingTimeline", () => {
       }),
     ]} />);
 
-    expect(screen.getByText(/Done · 1 steps · 3s/)).toBeInTheDocument();
+    expect(screen.getByText(/1 steps · 3s/)).toBeInTheDocument();
   });
 
   it("shows the latest legacy group as active", () => {
@@ -141,7 +141,7 @@ describe("ThinkingTimeline", () => {
       }),
     ]} />);
 
-    expect(screen.getByText("Done · 0 steps · 0s")).toBeInTheDocument();
+    expect(screen.getByText("0 steps · 0s")).toBeInTheDocument();
   });
 
   it("delegates Continue for stopped turns", () => {

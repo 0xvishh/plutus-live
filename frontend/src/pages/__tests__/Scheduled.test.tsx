@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Scheduled } from "@/pages/Scheduled";
-import { ApiError, api, type ScheduledRun } from "@/lib/api";
+import { ApiError, api, type PlaybookDetail, type ScheduledRun } from "@/lib/api";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -12,6 +12,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
       listScheduledRuns: vi.fn(),
       createScheduledRun: vi.fn(),
       deleteScheduledRun: vi.fn(),
+      listScheduledPlaybooks: vi.fn(),
+      createScheduledRunFromPlaybook: vi.fn(),
     },
   };
 });
@@ -20,7 +22,24 @@ const mocked = api as unknown as {
   listScheduledRuns: ReturnType<typeof vi.fn>;
   createScheduledRun: ReturnType<typeof vi.fn>;
   deleteScheduledRun: ReturnType<typeof vi.fn>;
+  listScheduledPlaybooks: ReturnType<typeof vi.fn>;
+  createScheduledRunFromPlaybook: ReturnType<typeof vi.fn>;
 };
+
+function playbook(overrides: Partial<PlaybookDetail> = {}): PlaybookDetail {
+  return {
+    slug: "premarket-brief",
+    name: "Pre-market Brief",
+    description: "Overnight global market moves plus today's watch items.",
+    suggested_schedule: "30 8 * * 1-5",
+    suggested_timezone: "America/New_York",
+    markets: ["us"],
+    data_capabilities: [],
+    variables: {},
+    body: null,
+    ...overrides,
+  };
+}
 
 function run(overrides: Partial<ScheduledRun> = {}): ScheduledRun {
   return {
@@ -43,6 +62,7 @@ function run(overrides: Partial<ScheduledRun> = {}): ScheduledRun {
 beforeEach(() => {
   vi.clearAllMocks();
   mocked.listScheduledRuns.mockResolvedValue([]);
+  mocked.listScheduledPlaybooks.mockResolvedValue([]);
 });
 
 describe("Scheduled page", () => {
@@ -135,5 +155,43 @@ describe("Scheduled page", () => {
       "Enter a research prompt",
     );
     expect(mocked.createScheduledRun).not.toHaveBeenCalled();
+  });
+
+  it("teaches how to add one when the schedule is empty", async () => {
+    mocked.listScheduledPlaybooks.mockResolvedValue([playbook()]);
+    render(<Scheduled />);
+
+    expect(await screen.findByText(/describe one above, or add a template below/)).toBeInTheDocument();
+    expect(await screen.findByText("Pre-market Brief")).toBeInTheDocument();
+  });
+
+  it("schedules a template on its own suggested cadence with one click", async () => {
+    mocked.listScheduledPlaybooks.mockResolvedValue([playbook()]);
+    mocked.createScheduledRunFromPlaybook.mockResolvedValue(run());
+    render(<Scheduled />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Schedule template: Pre-market Brief/ }));
+
+    await waitFor(() =>
+      expect(mocked.createScheduledRunFromPlaybook).toHaveBeenCalledWith("premarket-brief"),
+    );
+  });
+
+  it("marks an already-scheduled template as added and refuses a duplicate", async () => {
+    mocked.listScheduledPlaybooks.mockResolvedValue([playbook()]);
+    mocked.listScheduledRuns.mockResolvedValue([run({ config: { playbook: "premarket-brief" } })]);
+    render(<Scheduled />);
+
+    const button = await screen.findByRole("button", { name: /Pre-market Brief is already scheduled/ });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(mocked.createScheduledRunFromPlaybook).not.toHaveBeenCalled();
+  });
+
+  it("says templates are unavailable rather than showing an empty catalogue", async () => {
+    mocked.listScheduledPlaybooks.mockRejectedValue(new ApiError("playbook catalogue is unreadable", 500));
+    render(<Scheduled />);
+
+    expect(await screen.findByText(/Templates unavailable: playbook catalogue is unreadable/)).toBeInTheDocument();
   });
 });

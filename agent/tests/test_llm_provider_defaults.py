@@ -177,3 +177,44 @@ def test_credential_fallback_map_matches_provider_catalog() -> None:
         for item in json.loads(providers_path.read_text(encoding="utf-8"))
     }
     assert _provider_default_base_urls() == catalog
+
+
+def test_every_registered_provider_appears_in_the_user_facing_catalog() -> None:
+    """The capability registry and the JSON catalog must not drift apart.
+
+    These are two independent lists of providers. ``_PROVIDERS`` in
+    capabilities.py is what ``build_llm`` dispatches on; ``llm_providers.json``
+    is what the settings API and the UI's model picker read. A provider present
+    in the first but absent from the second does not error — the settings layer
+    silently falls back to the OpenAI defaults, so a correctly-configured box
+    reports ``provider: "openai"`` and quietly uses the wrong backend.
+
+    That is exactly what happened when ``vertex`` was added to the registry
+    alone: the deployed agent had valid Vertex credentials in its environment
+    and still resolved to ``https://api.openai.com/v1`` with no key. Nothing
+    logged an error; only the settings payload gave it away.
+    """
+    from src.providers.capabilities import _PROVIDERS
+
+    providers_path = Path(__file__).resolve().parents[1] / "src" / "providers" / "llm_providers.json"
+    catalogued = {item["name"] for item in json.loads(providers_path.read_text(encoding="utf-8"))}
+
+    # Aliases intentionally share one catalog entry with their canonical name
+    # (e.g. "qwen" -> dashscope, "glm" -> zhipu), so they are exempt.
+    aliases = {
+        name
+        for name, caps in _PROVIDERS.items()
+        if caps.name != name
+    }
+    # Deliberately uncatalogued: these reuse OPENAI_API_KEY/OPENAI_BASE_URL by
+    # design, so resolving to the OpenAI defaults is correct rather than a
+    # silent downgrade, and they are not meant to be user-selectable. Adding a
+    # provider here must be a deliberate decision, not a way to quiet the test.
+    INTENTIONALLY_UNCATALOGUED = {"opencode-zen", "opencode-go"}
+
+    missing = sorted(set(_PROVIDERS) - catalogued - aliases - INTENTIONALLY_UNCATALOGUED)
+
+    assert not missing, (
+        f"registered but absent from llm_providers.json: {missing}. "
+        "Add a catalog entry, or the settings layer will silently serve OpenAI defaults."
+    )

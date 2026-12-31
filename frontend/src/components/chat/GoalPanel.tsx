@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, Pencil, Play, Target, X } from "lucide-react";
+import { Check, ChevronDown, Pencil, Play, Target, X } from "@/lib/icons";
 import { toast } from "sonner";
 import { api, type GoalSnapshot } from "@/lib/api";
 

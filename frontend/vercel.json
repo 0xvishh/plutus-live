@@ -1,0 +1,121 @@
+{
+  "rewrites": [
+    {
+      "source": "/runs/:id([^/]+)",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/correlation",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/options",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/auth/:path*",
+      "destination": "https://api.clawger.com/auth/:path*"
+    },
+    {
+      "source": "/sessions/:path*",
+      "destination": "https://api.clawger.com/sessions/:path*"
+    },
+    {
+      "source": "/swarm/presets/:path*",
+      "destination": "https://api.clawger.com/swarm/presets/:path*"
+    },
+    {
+      "source": "/swarm/runs/:path*",
+      "destination": "https://api.clawger.com/swarm/runs/:path*"
+    },
+    {
+      "source": "/qveris/:path*",
+      "destination": "https://api.clawger.com/qveris/:path*"
+    },
+    {
+      "source": "/settings/llm/:path*",
+      "destination": "https://api.clawger.com/settings/llm/:path*"
+    },
+    {
+      "source": "/settings/data-sources/:path*",
+      "destination": "https://api.clawger.com/settings/data-sources/:path*"
+    },
+    {
+      "source": "/channels/:path*",
+      "destination": "https://api.clawger.com/channels/:path*"
+    },
+    {
+      "source": "/mandate/:path*",
+      "destination": "https://api.clawger.com/mandate/:path*"
+    },
+    {
+      "source": "/live/:path*",
+      "destination": "https://api.clawger.com/live/:path*"
+    },
+    {
+      "source": "/upload/:path*",
+      "destination": "https://api.clawger.com/upload/:path*"
+    },
+    {
+      "source": "/shadow-reports/:path*",
+      "destination": "https://api.clawger.com/shadow-reports/:path*"
+    },
+    {
+      "source": "/scheduled-runs/:path*",
+      "destination": "https://api.clawger.com/scheduled-runs/:path*"
+    },
+    {
+      "source": "/plutus/:path*",
+      "destination": "https://api.clawger.com/plutus/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://api.clawger.com/health"
+    },
+    {
+      "source": "/runs/:path*",
+      "destination": "https://api.clawger.com/runs/:path*"
+    },
+    {
+      "source": "/correlation/:path*",
+      "destination": "https://api.clawger.com/correlation/:path*"
+    },
+    {
+      "source": "/options/:path*",
+      "destination": "https://api.clawger.com/options/:path*"
+    },
+    {
+      "source": "/alpha",
+      "destination": "https://api.clawger.com/alpha"
+    },
+    {
+      "source": "/alpha/:path*",
+      "destination": "https://api.clawger.com/alpha/:path*"
+    },
+    {
+      "source": "/((?!assets/|favicon).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

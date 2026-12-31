@@ -41,12 +41,15 @@ describe("useDarkMode", () => {
     expect(localStorage.getItem("qa-theme")).toBeNull();
   });
 
-  it("follows the dark system theme when no preference is stored", () => {
+  // Was: "follows the dark system theme when no preference is stored".
+  // Light is now the product default and the OS preference is deliberately
+  // ignored, so the old expectation is inverted rather than deleted.
+  it("ignores a dark system theme when no preference is stored", () => {
     mockMatchMedia(true);
 
     const { result } = renderHook(() => useDarkMode());
 
-    expect(result.current.dark).toBe(true);
+    expect(result.current.dark).toBe(false);
     expect(localStorage.getItem("qa-theme")).toBeNull();
   });
 
@@ -89,18 +92,22 @@ describe("useDarkMode", () => {
     expect(document.documentElement.style.colorScheme).toBe("dark");
   });
 
-  it("resumes following system changes when the stored preference is removed", () => {
-    localStorage.setItem("qa-theme", "light");
-    const system = mockMatchMedia(false);
+  // Was: "resumes following system changes when the stored preference is
+  // removed". Clearing the preference now falls back to light, not to the OS,
+  // and a later system flip must not move the app off it.
+  it("falls back to light — not the system theme — when the stored preference is removed", () => {
+    localStorage.setItem("qa-theme", "dark");
+    const system = mockMatchMedia(true);
     const { result } = renderHook(() => useDarkMode());
-    localStorage.removeItem("qa-theme");
+    expect(result.current.dark).toBe(true);
 
+    localStorage.removeItem("qa-theme");
     act(() => {
       window.dispatchEvent(new StorageEvent("storage", { key: "qa-theme" }));
       system.emit(true);
     });
 
-    expect(result.current.dark).toBe(true);
+    expect(result.current.dark).toBe(false);
     expect(localStorage.getItem("qa-theme")).toBeNull();
   });
 });

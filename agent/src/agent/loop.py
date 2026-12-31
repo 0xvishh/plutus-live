@@ -18,6 +18,7 @@ import copy
 import json
 import logging
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -30,9 +31,88 @@ from src.agent.context import ContextBuilder
 from src.agent.grounding import GroundingLedger
 from src.agent.memory import WorkspaceMemory
 from src.agent.progress import HeartbeatTimer, ProgressEvent, _set_emitter
+from src.agent.tool_routing import exposed_definitions
 from src.agent.tools import ToolRegistry
 from src.agent.trace import TraceWriter
 from src.core.state import RunStateStore
+
+
+def _effective_tool_call(tool_call: Any) -> tuple[str, dict]:
+    """The tool a call actually runs, and the arguments it actually runs with.
+
+    ``run_tool`` is a dispatcher: the loop sees ``run_tool`` with
+    ``{"name": "X", "arguments": {...}}`` while the tool that executes is X.
+    Every grounding check reads ``tc.name``/``tc.arguments`` directly, so
+    without unwrapping here:
+
+      * ``authorize_tool_call`` scans the OUTER arguments for symbols, finds
+        none ("name" and "arguments" are not symbol keys), and allows the call
+        unconditionally -- so the identity lock that exists to stop a silent
+        venue rewrite (BLDP.TO answered with BLDP.US data) never runs.
+      * ``ingest_tool_result`` files the result under the tool name
+        ``run_tool``, so the dedicated ``get_market_data`` OHLC ingester never
+        matches and every price lands attributed to no symbol.
+      * ``_normalize_tool_run_dir`` injects ``run_dir`` as a sibling of
+        ``name``, where the dispatcher swallows it into ``**_kwargs`` instead
+        of forwarding it, so a tail tool that needs the run directory runs
+        without one.
+
+    Hiding a schema from the model was only ever meant to save tokens. It must
+    not also hide the call from the gate.
+    """
+    name = getattr(tool_call, "name", "")
+    arguments = getattr(tool_call, "arguments", None) or {}
+    if name != "run_tool":
+        return name, dict(arguments) if isinstance(arguments, dict) else {}
+    inner_name = arguments.get("name")
+    inner_arguments = arguments.get("arguments")
+    if not isinstance(inner_name, str) or not inner_name:
+        # A malformed dispatch is not a free pass: keep the outer identity so
+        # the call is still checked, just as itself.
+        return name, dict(arguments)
+    if isinstance(inner_arguments, str):
+        # Parsed here too, or the gate authorizes a call whose symbols it
+        # cannot see -- the identity lock silently stops applying to every
+        # tool dispatched through `run_tool`.
+        try:
+            inner_arguments = json.loads(inner_arguments)
+        except ValueError:
+            inner_arguments = None
+    return inner_name, dict(inner_arguments) if isinstance(inner_arguments, dict) else {}
+
+
+def _call_signature(tool_call: Any) -> tuple[str, str]:
+    """Identity of a tool call for duplicate suppression: name AND arguments.
+
+    Suppressing on the name alone silently caps a multi-mode tool at one call
+    per run. vish_journal reads a setup's hit rate and later writes the scan's
+    calls; the write was blocked as a duplicate of the read, the run reported
+    complete, and the journal stayed empty. Arguments are serialized with
+    sorted keys so key order cannot make one call look like two.
+    """
+    try:
+        arguments = json.dumps(tool_call.arguments or {}, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        # Unserializable arguments cannot be compared, so treat the call as
+        # distinct: running it twice is far cheaper than blocking real work.
+        arguments = repr(tool_call.arguments)
+    return (tool_call.name, arguments)
+
+
+def _advertised_definitions(registry: ToolRegistry) -> list:
+    """Tool schemas sent to the model this iteration.
+
+    Defaults to the routed surface (small always-on set + find_tools /
+    run_tool). ``VIBE_TRADING_FULL_TOOL_SCHEMAS=1`` restores the old
+    everything-every-call behaviour -- an escape hatch for diagnosing a
+    regression where the model cannot find a capability, not a supported mode.
+    """
+    import os
+
+    if os.environ.get("VIBE_TRADING_FULL_TOOL_SCHEMAS", "").strip().lower() in ("1", "true", "yes"):
+        return registry.get_definitions()
+    return exposed_definitions(registry)
+
 from src.goal.context import (
     format_goal_continuation_prompt,
     get_current_goal_context,
@@ -554,6 +634,330 @@ def _is_tool_success(result: str) -> bool:
     return True
 
 
+def _verbatim_block(result: str) -> str | None:
+    """Return a tool result's pre-rendered report, if it published one.
+
+    A tool opts in by returning BOTH a ``markdown`` string and a
+    ``rendering_contract``. The pair is the opt-in: `markdown` alone is a
+    common field name, and hijacking every tool that happens to use it would
+    silently replace answers no tool asked us to replace.
+
+    Why this exists: asked to write up `vish_scan`'s structured rows, the model
+    reproduced every `close` correctly and INVENTED every derived column --
+    JPM's stop reported as 366.19 against a true 361.43, support/resistance
+    pairs appearing nowhere in the run's evidence. Told instead to quote the
+    finished block verbatim, it deleted the tables rather than quote them. Both
+    failures are the same failure: the numbers were the model's to author. So
+    they stop being the model's to author.
+    """
+    if '"rendering_contract"' not in result or '"markdown"' not in result:
+        return None
+    try:
+        payload = json.loads(result)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    block = payload.get("markdown")
+    contract = payload.get("rendering_contract")
+    if isinstance(block, str) and block.strip() and isinstance(contract, str):
+        return block.strip()
+    return None
+
+
+def _block_headings(blocks: list[str]) -> set[str]:
+    """The heading lines the tool-rendered blocks own."""
+    return {
+        line.strip()
+        for block in blocks
+        for line in block.splitlines()
+        if line.lstrip().startswith("#")
+    }
+
+
+def _prose_only(text: str, owned_headings: set[str], blocks: list[str]) -> str:
+    """Keep the model's words, drop the structure the tool already rendered.
+
+    Prose around the authoritative block is kept -- the model may genuinely
+    have something to say, and the playbook's other sections (Bias flags,
+    Sector exposure) are its job to write. Two things go:
+
+    * TABLES, because a table outside the block is the fabrication itself --
+      the model rebuilding the report from the structured rows it was told not
+      to re-render. Two tables of the same names disagreeing is worse than one.
+    * Headings the block ALREADY owns, because the reader (and the frontend's
+      `extractSection`) resolves `## Calls` to the FIRST one it finds. An
+      orphan `## Calls` left over from the draft we just replaced would
+      capture the section and render it empty.
+    * A ```chart``` FENCE, when the block already carries one. A chart spec is
+      JSON the grounding gate deliberately exempts, so it is the one place a
+      retyped figure still ships unchecked -- and it did: asked to draw the
+      sector histogram the model hand-counted 2 fresh Financials longs against
+      the 3 its own rows listed. `vish_scan` renders that chart itself now.
+      ponytail: drops ANY prose chart once the block has one; make it match on
+      the spec's title if a run ever needs a second, genuinely different chart.
+    * Headings left EMPTY by the two rules above. The model answers a scan by
+      re-rendering the whole report under its own headings; strip its tables
+      and the headings survive with nothing beneath them, so the page showed
+      "Active Long Positions — Top 10 by Trend Age" and "Fresh Flips Today —
+      48 Tickers" as big empty banners over blank space.
+
+    What survives is then demoted below the block's own top level. The model
+    writes `# ...` headings, which outrank the report's `##` sections and are
+    rendered largest on the page -- commentary louder than the numbers.
+    """
+    drop_charts = any("```chart" in block for block in blocks)
+    kept: list[str] = []
+    in_chart = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if in_chart:
+            if stripped.startswith("```"):
+                in_chart = False
+            continue
+        if drop_charts and stripped.startswith("```") and stripped[3:].strip().lower() == "chart":
+            in_chart = True
+            continue
+        # A stat line is a table without pipes at the ends. The model retyped
+        # the report header as "**Date:** … | **Active long:** 214 (42.5%) | …"
+        # against a block stating 221. In a 503-symbol run the gate cannot
+        # catch that -- its 0.5% tolerance over hundreds of observed prices
+        # matches nearly any number in range. Real table rows are handled
+        # below, so this must not swallow them.
+        if not stripped.startswith("|") and stripped.count(" | ") >= 2:
+            continue
+        if stripped in owned_headings:
+            continue
+        kept.append(line)
+    kept = _drop_report_tables(kept, blocks)
+    return "\n".join(_demote(_drop_empty_headings(kept), blocks)).strip()
+
+
+def _table_row(line: str) -> list[str] | None:
+    """Cells of a markdown table row, or None."""
+    stripped = line.strip()
+    if not stripped.startswith("|"):
+        return None
+    return [cell.strip().strip("*`").casefold() for cell in stripped.strip("|").split("|")]
+
+
+def _report_fingerprint(blocks: list[str]) -> tuple[set[str], set[str]]:
+    """Header cells and first-column keys of the tool-rendered tables."""
+    headers: set[str] = set()
+    keys: set[str] = set()
+    for block in blocks:
+        previous: list[str] | None = None
+        for line in block.splitlines():
+            cells = _table_row(line)
+            if cells is None:
+                previous = None
+                continue
+            if set("".join(cells)) <= set("-: "):
+                headers.update(c for c in (previous or []) if c)
+            elif previous is not None and cells and cells[0]:
+                keys.add(cells[0])
+            previous = cells
+    return headers, keys
+
+
+def _drop_report_tables(lines: list[str], blocks: list[str]) -> list[str]:
+    """Remove tables that RE-RENDER the report, and only those.
+
+    Stripping every prose table was too blunt: the playbook requires the model
+    to write `## Sector exposure` as a per-sector table, and killing it left an
+    empty heading that `_drop_empty_headings` then removed -- so a required
+    section vanished from the page and the reader could not tell whether it had
+    been skipped or had nothing to say.
+
+    A table is a re-render when it shares header labels with one the tool
+    rendered, or when its rows are keyed on symbols the tool already listed.
+    `| Sector | Candidates | Held |` matches neither and stays.
+    """
+    headers, keys = _report_fingerprint(blocks)
+    if not headers and not keys:
+        return lines
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        if _table_row(lines[index]) is None:
+            out.append(lines[index])
+            index += 1
+            continue
+        end = index
+        while end < len(lines) and _table_row(lines[end]) is not None:
+            end += 1
+        table = lines[index:end]
+        cells = [_table_row(line) or [] for line in table]
+        header_hits = len({c for c in cells[0] if c} & headers) if cells else 0
+        key_hits = sum(1 for row in cells[1:] if row and row[0] in keys)
+        if header_hits < 2 and key_hits < 2:
+            out.extend(table)
+        index = end
+    return out
+
+
+def _heading_level(line: str) -> int:
+    """Markdown heading depth, or 0 for a body line."""
+    stripped = line.lstrip()
+    if not stripped.startswith("#"):
+        return 0
+    depth = len(stripped) - len(stripped.lstrip("#"))
+    return depth if depth <= 6 and stripped[depth:depth + 1] in {" ", ""} else 0
+
+
+def _drop_empty_headings(lines: list[str]) -> list[str]:
+    """Remove headings with no body text anywhere beneath them.
+
+    A heading keeps its place if any non-blank body line follows it before the
+    next heading of the SAME OR SHALLOWER depth -- so a section header whose
+    content sits under its own subheadings survives, while one whose only
+    content was a stripped table does not.
+    """
+    keep = [True] * len(lines)
+    for index, line in enumerate(lines):
+        level = _heading_level(line)
+        if not level:
+            continue
+        has_body = False
+        for other in lines[index + 1:]:
+            other_level = _heading_level(other)
+            if other_level and other_level <= level:
+                break
+            # A horizontal rule is decoration, not content: counting it as
+            # body kept "Fresh Flips Today — 48 Tickers" alive as a banner
+            # over a `---` and nothing else.
+            body = other.strip()
+            if not other_level and body and set(body) not in ({"-"}, {"*"}, {"_"}):
+                has_body = True
+                break
+        keep[index] = has_body
+    return [line for line, wanted in zip(lines, keep) if wanted]
+
+
+def _demote(lines: list[str], blocks: list[str]) -> list[str]:
+    """Push prose headings below the shallowest heading the block uses.
+
+    `vish_scan` opens at `##`. A model heading at `#` renders larger than the
+    report it is commenting on, which is how a duplicate write-up ended up as
+    the loudest thing on the page.
+    """
+    block_levels = [
+        level
+        for block in blocks
+        for level in (_heading_level(line) for line in block.splitlines())
+        if level
+    ]
+    prose_levels = [level for level in map(_heading_level, lines) if level]
+    if not block_levels or not prose_levels:
+        return lines
+    # Lifted TO the block's own level, never below it: `## Bias flags` is a
+    # sibling section of `## Calls`, and demoting it would both bury it and
+    # stop `_closed_prose` recognising that the prose opened its own section.
+    shift = min(block_levels) - min(prose_levels)
+    if shift <= 0:
+        return lines
+    out = []
+    for line in lines:
+        level = _heading_level(line)
+        out.append(
+            "#" * min(6, level + shift) + line.lstrip()[level:] if level else line
+        )
+    return out
+
+
+def _closed_prose(text: str) -> str:
+    """Prose that cannot be absorbed by the section the block above it opened.
+
+    A tool-rendered report ends inside one of its own `##` sections --
+    `vish_scan`'s last is `## Data gaps` -- and markdown has no way to close a
+    section except to open the next one. Prose appended after the block was
+    therefore READ as part of that section: the Signal Scan page's Data gaps
+    panel rendered the model's charts, per-candidate write-ups and risk
+    checklist as one flat unformatted blob under "Data gaps:".
+
+    So prose that does not already open its own `##` section gets one. Prose
+    that does -- the playbook's `## Bias flags`, `## Sector exposure` -- is
+    left exactly as written.
+    """
+    if not text:
+        return ""
+    if re.match(r"^##(?!#)\s+", text.lstrip()):
+        return text
+    return f"## Analysis\n\n{text}"
+
+
+# Whether the REQUEST was for the report itself. "tell me about BRO -- what
+# fired, its sector" is not, and answering it with all 48 flips across ten
+# sectors is the failure this distinguishes from the opposite one: a run that
+# WAS asked to scan and summarised the report away instead of emitting it.
+# Deliberately NOT a keyword match on the prose. "From today's signal scan,
+# tell me about BRO -- what fired, its sector" names the scan and is still a
+# question about ONE name; answering it with all 48 flips across ten sectors is
+# the failure. What separates the two is whether the request IS the playbook --
+# its own H1 and its `## Calls` output contract, neither of which a person
+# types into a chat box.
+_WANTS_REPORT_RE = re.compile(
+    r"^#\s+Signal scan\b|`##\s*Calls`|^##\s*Output\b", re.MULTILINE
+)
+
+
+def _enforce_verbatim(
+    content: str, blocks: list[str], *, wants_report: bool = True
+) -> str:
+    """Return an answer whose figures are the tools', not the model's.
+
+    For each block a tool rendered this run: if the answer already carries it
+    byte-for-byte, keep the answer and only drop tables the model added around
+    it. Otherwise the answer's version of that report is not the tool's, so
+    the tool's replaces it.
+    """
+    if not blocks:
+        return content
+    owned = _block_headings(blocks)
+    if all(block in content for block in blocks):
+        # Every block quoted correctly; scrub only what duplicates them.
+        parts: list[str] = []
+        rest = content
+        for block in blocks:
+            head, _, rest = rest.partition(block)
+            # Prose BEFORE a block needs no boundary -- the block's own first
+            # heading closes whatever preceded it.
+            parts += [_prose_only(head, owned, blocks), block]
+        parts.append(_closed_prose(_prose_only(rest, owned, blocks)))
+        return "\n\n".join(p for p in parts if p)
+    # Splice the block in ONLY when the answer is meant to BE the report --
+    # because the model is re-rendering it, or wrote nothing at all. Asked
+    # "tell me about BRO -- what fired, its sector, anything else worth
+    # knowing", the answer was the entire 48-name scan for all ten sectors,
+    # because this used to force the block into every reply that followed a
+    # scan. A narrow question deserves a narrow answer; the figures in it are
+    # still checked by the gate like any other.
+    if content.strip() and not wants_report and not _rerenders_report(content, blocks):
+        return _prose_only(content, owned, blocks)
+    prose = _closed_prose(_prose_only(content, owned, blocks))
+    return "\n\n".join([*blocks, prose] if prose else blocks)
+
+
+def _rerenders_report(content: str, blocks: list[str]) -> bool:
+    """Whether the draft is rebuilding the tool's report rather than citing it.
+
+    The same fingerprint `_drop_report_tables` uses: a table sharing header
+    labels with one the tool rendered, or keyed on symbols it already listed.
+    Quoting a single row for one name is not a re-render -- two or more is.
+    """
+    if any(heading in content for heading in _block_headings(blocks)):
+        return True
+    headers, keys = _report_fingerprint(blocks)
+    rows = [cells for cells in map(_table_row, content.splitlines()) if cells]
+    if not rows:
+        return False
+    header_hits = max(
+        (len({c for c in cells if c} & headers) for cells in rows), default=0
+    )
+    key_hits = sum(1 for cells in rows if cells and cells[0] in keys)
+    return header_hits >= 2 or key_hits >= 2
+
+
 def _normalize_tool_run_dir(args: dict[str, Any], memory_run_dir: str | None) -> dict[str, Any]:
     """Normalize ``run_dir`` in tool args to an absolute path when possible.
 
@@ -683,13 +1087,21 @@ class AgentLoop:
         self.memory = memory or WorkspaceMemory()
         self._event_callback = event_callback
         self.max_iterations = max_iterations
-        self._called_ok: set[str] = set()
+        # Keyed on (tool name, arguments), never on the name alone. A
+        # multi-mode tool makes several genuinely different calls in one turn:
+        # vish_journal reads a hit rate and then WRITES the scan's calls, and
+        # under a name-only guard the write was blocked as a duplicate of the
+        # read -- silently, with the run reported complete. Identical
+        # arguments are a loop; different arguments are the work.
+        self._called_ok: set[tuple[str, str]] = set()
         self._cancel_event = threading.Event()
         self._previous_summary: str = ""
         self._persistent_memory = persistent_memory
         self._run_iteration: int = 0
         self._has_run = False
         self._grounding: GroundingLedger | None = None
+        # Reports a tool rendered itself this run. See _enforce_verbatim.
+        self._verbatim_blocks: list[str] = []
 
     def cancel(self) -> None:
         """Cancel the current loop.
@@ -776,6 +1188,10 @@ class AgentLoop:
         else:
             self._has_run = True
         self._called_ok = set()
+        self._verbatim_blocks = []
+        wants_report = bool(_WANTS_REPORT_RE.search(user_message or ""))
+        last_rejected_draft = ""
+        last_rejected_validation = None
         self._previous_summary = ""
 
         state_store = RunStateStore()
@@ -945,7 +1361,12 @@ class AgentLoop:
 
                 # On last iteration, drop tool definitions to force text output
                 is_last_iteration = (iteration == self.max_iterations)
-                tool_defs = None if is_last_iteration else self.registry.get_definitions()
+                # Advertise a small tool surface, not all ~100 schemas (~30k
+                # tokens, 71% of the base cost of every call). The tail stays
+                # fully executable through find_tools / run_tool -- see
+                # src/agent/tool_routing.py. Set
+                # VIBE_TRADING_FULL_TOOL_SCHEMAS=1 to send everything.
+                tool_defs = None if is_last_iteration else _advertised_definitions(self.registry)
                 if is_last_iteration:
                     trace.write({"type": "forced_text_only", "iter": current_iter})
 
@@ -1080,7 +1501,11 @@ class AgentLoop:
                 consecutive_content_filter_count = 0
 
                 if not response.has_tool_calls:
-                    final_content = response.content or ""
+                    final_content = _enforce_verbatim(
+                        response.content or "",
+                        self._verbatim_blocks,
+                        wants_report=wants_report,
+                    )
                     if not final_content:
                         empty_model_response_iter = iteration
                         trace.write(
@@ -1114,6 +1539,16 @@ class AgentLoop:
                             messages.append(
                                 {"role": "assistant", "content": final_content}
                             )
+                            # Keep the longest rejected draft. Told its figures
+                            # were wrong, the model sometimes deletes the
+                            # analysis instead of correcting it and returns
+                            # "The analysis is complete. Here are logical next
+                            # steps" -- which validates clean precisely because
+                            # it contains no numbers. Redacting the draft it
+                            # threw away beats shipping the husk.
+                            if len(final_content) > len(last_rejected_draft):
+                                last_rejected_draft = final_content
+                                last_rejected_validation = validation
                             recovery = self._grounding.recovery_action(validation)
                             if recovery is not None and iteration < self.max_iterations:
                                 self._grounding.record_recovery(recovery)
@@ -1144,16 +1579,63 @@ class AgentLoop:
                                 }
                             )
                             final_content = ""
+                            # ONE correction, then cut the bad figures and
+                            # ship. Three rounds bought nothing: each rejection
+                            # made the next draft more defensive rather than
+                            # more correct -- that is where the "Source Input A
+                            # | Formula | Derived Result" tables came from --
+                            # and the third rejection threw the whole answer
+                            # away for a range dump. The gate's promise is that
+                            # an unverified number never reaches the screen,
+                            # not that the reader gets nothing when one does.
                             if (
                                 iteration < self.max_iterations
-                                and self._grounding.validation_count < 3
+                                and self._grounding.validation_count < 2
                             ):
                                 continue
-                            final_content = self._grounding.safe_fallback()
+                            # The fallback drops the model's prose, never the
+                            # tool's report. A run whose prose the gate could
+                            # not clear still has a correct, machine-rendered
+                            # scan to deliver -- withholding it is the omission
+                            # failure, and it is the one the operator sees.
+                            # Keep the draft and cut only what was refused.
+                            # Replacing a whole answer with a range dump is not
+                            # a safe answer, it is no answer -- the reader asked
+                            # what to make of a stock and got
+                            # "GLD.US: 358.86-426.48 USD". `redact_unverified`
+                            # returns None when too little survives to be worth
+                            # showing, and only then does the range dump stand.
+                            salvaged = self._grounding.redact_unverified(
+                                response.content or "", validation
+                            )
+                            final_content = _enforce_verbatim(
+                                salvaged or self._grounding.safe_fallback(),
+                                self._verbatim_blocks,
+                                wants_report=wants_report,
+                            )
                             self._emit(
                                 "text_delta",
                                 {"delta": final_content, "iter": current_iter},
                             )
+                        elif last_rejected_draft and len(final_content) * 2 < len(
+                            last_rejected_draft
+                        ):
+                            # Accepted, but less than half the length of the
+                            # draft it replaced: the model dropped sections
+                            # rather than fixing figures. Ship the rejected
+                            # draft with its flagged lines cut instead -- the
+                            # reader gets the analysis minus the bad numbers,
+                            # not a husk that happens to contain none.
+                            salvaged = self._grounding.redact_unverified(
+                                last_rejected_draft, last_rejected_validation
+                            )
+                            if salvaged:
+                                final_content = salvaged
+                            if buffer_text_output:
+                                self._emit(
+                                    "text_delta",
+                                    {"delta": final_content, "iter": current_iter},
+                                )
                         elif buffer_text_output:
                             self._emit(
                                 "text_delta",
@@ -1398,6 +1880,11 @@ class AgentLoop:
             if self._grounding is not None
             else "not_required"
         )
+        batch_tool_sourced_symbols = (
+            set(self._grounding.tool_sourced_symbols)
+            if self._grounding is not None
+            else set()
+        )
 
         # Cancelled before this turn's tools ran — skip execution entirely.
         if self._cancel_event.is_set():
@@ -1414,7 +1901,7 @@ class AgentLoop:
 
             tool_def = self.registry.get(tc.name)
             is_repeatable = tool_def.repeatable if tool_def else False
-            if tc.name in self._called_ok and not is_repeatable:
+            if _call_signature(tc) in self._called_ok and not is_repeatable:
                 logger.warning(f"Blocked duplicate call: {tc.name} (already succeeded)")
                 skip_msg = json.dumps({"skipped": True, "reason": f"{tc.name} already completed successfully. Use the previous result."})
                 messages.append(context.format_tool_result(tc.id, tc.name, skip_msg))
@@ -1423,10 +1910,13 @@ class AgentLoop:
                 continue
 
             if self._grounding is not None:
+                # Check the tool that RUNS, not the dispatcher wrapping it.
+                effective_name, effective_arguments = _effective_tool_call(tc)
                 authorization = self._grounding.authorize_tool_call(
-                    tc.name,
-                    tc.arguments,
+                    effective_name,
+                    effective_arguments,
                     batch_authorized_symbols=batch_authorized_symbols,
+                    batch_tool_sourced_symbols=batch_tool_sourced_symbols,
                     call_id=tc.id,
                     batch_identity_status=batch_identity_status,
                 )
@@ -1649,6 +2139,13 @@ class AgentLoop:
                     results.append(f.result())
                 except Exception as exc:
                     tc = runnable[i][0]
+                    # The serial path lets this propagate to run()'s handler,
+                    # which logs a traceback and fails the run. Batched, the
+                    # same defect in the same tool became a bare error string
+                    # with no stack trace anywhere -- so whether a bug is
+                    # visible depended on whether the model happened to batch
+                    # the call. Log it either way.
+                    logger.exception("Tool %s failed during parallel batch execution", tc.name)
                     results.append((tc, json.dumps({"status": "error", "error": str(exc)}), 0))
 
         # Process results in order
@@ -1902,7 +2399,14 @@ class AgentLoop:
 
         success = _is_tool_success(result)
         if success:
-            self._called_ok.add(tc.name)
+            self._called_ok.add(_call_signature(tc))
+            block = _verbatim_block(result)
+            # Captured from the FULL result, before truncate_tool_result. The
+            # model's copy of a 6KB report is a clipped one; the answer's is not.
+            if block and block not in self._verbatim_blocks:
+                self._verbatim_blocks.append(block)
+                if self._grounding is not None:
+                    self._grounding.register_verbatim_block(block)
             if tc.name == "backtest":
                 try:
                     _archive_backtest_result(result, self.memory.run_dir)
@@ -1910,9 +2414,13 @@ class AgentLoop:
                     logger.warning("Could not archive backtest output into active run: %s", exc)
 
         if self._grounding is not None:
+            # File the evidence under the tool that RAN. Filed under the
+            # dispatcher, get_market_data's dedicated OHLC ingester never
+            # matches and every price lands attributed to no symbol.
+            effective_name, effective_arguments = _effective_tool_call(tc)
             self._grounding.ingest_tool_result(
-                tool_name=tc.name,
-                arguments=_normalize_tool_run_dir(tc.arguments, self.memory.run_dir),
+                tool_name=effective_name,
+                arguments=_normalize_tool_run_dir(effective_arguments, self.memory.run_dir),
                 result=result,
                 call_id=tc.id,
                 success=success,

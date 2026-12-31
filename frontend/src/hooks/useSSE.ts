@@ -18,7 +18,12 @@ interface SSEConfig {
 }
 
 const DEFAULTS: Required<SSEConfig> = {
-  initialRetryMs: 1000,
+  // 250ms, not 1000. An SSE stream drops for ordinary reasons — a proxy
+  // recycling a connection, a wifi handover, a laptop waking — and the
+  // recovery is usually instant. Waiting a full second to try again turned a
+  // blip into a visible outage; at 250ms the round trip completes before the
+  // banner is even allowed to appear.
+  initialRetryMs: 250,
   maxRetryMs: 30000,
   backoffFactor: 2,
   dedupeCapacity: 500,

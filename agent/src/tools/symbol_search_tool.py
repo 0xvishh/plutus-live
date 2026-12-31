@@ -20,6 +20,7 @@ recorded under ``sources`` and the surviving candidates still return.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -154,6 +155,31 @@ class SymbolSearchTool(BaseTool):
         candidates: List[Dict[str, Any]] = []
         sources: Dict[str, str] = {}
 
+        # The SEC publishes a name->ticker table for every US registrant, so a
+        # US name is a LOOKUP, not a guess. Put its answer first: fuzzy-matching
+        # provider search results is how "walmart" resolved to a Borsa Italiana
+        # listing and "google" resolved to nothing, taking four consumer calls
+        # down with it. Unique-name hits only; Alphabet's two share classes stay
+        # a real question rather than a coin flip.
+        sec_ticker = sec_edgar_client.ticker_for_name(query)
+        if sec_ticker:
+            cik = None
+            try:
+                cik = sec_edgar_client.cik_for(sec_ticker)
+            except Exception:  # noqa: BLE001 - enrichment only
+                logger.debug("CIK lookup failed for %r", sec_ticker, exc_info=True)
+            candidates.append(
+                {
+                    "symbol": f"{sec_ticker}.US",
+                    "name": query.strip(),
+                    "market": "us",
+                    "type": "equity",
+                    "source": "sec",
+                    **({"cik": cik} if cik else {}),
+                }
+            )
+            sources["sec"] = "ok"
+
         em_hits, sources["eastmoney"] = _search_eastmoney(query)
         candidates.extend(em_hits)
 
@@ -176,7 +202,7 @@ class SymbolSearchTool(BaseTool):
         merged, sources["sec_edgar"] = _enrich_us_cik(merged)
         if sources["sec_edgar"] == _NO_US:
             del sources["sec_edgar"]
-        merged = merged[:limit]
+        merged = _interleave_by_source(merged)[:limit]
 
         return json.dumps(
             {
@@ -461,11 +487,55 @@ def _merge_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 also.append(other)
             merged = dict(existing)
             merged["also_from"] = also
-            # Backfill a missing name from the duplicate hit.
-            if not merged.get("name") and candidate.get("name"):
-                merged["name"] = candidate["name"]
+            # Keep the OTHER source's spelling of the name, not just a
+            # missing one. Eastmoney answers "apple" with AAPL.US named
+            # "苹果"; Yahoo's "Apple Inc." for the same symbol was merged in
+            # and its name thrown away, so the only English name the caller
+            # could match the query against no longer existed and AAPL.US
+            # stopped being resolvable by its own English name.
+            other_name = str(candidate.get("name") or "").strip()
+            if other_name and other_name != str(merged.get("name") or "").strip():
+                if merged.get("name"):
+                    also_named = list(merged.get("also_named") or [])
+                    if other_name not in also_named:
+                        also_named.append(other_name)
+                    merged["also_named"] = also_named
+                else:
+                    merged["name"] = other_name
             by_symbol[symbol] = merged
     return [by_symbol[sym] for sym in order]
+
+
+def _interleave_by_source(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Round-robin the merged rows across the source that first returned them.
+
+    The cap used to fall on a plain concatenation of the fan-out, so a chatty
+    first source starved the second one completely. Eastmoney's suggest
+    endpoint answers a brand name with everything carrying that brand:
+    "goldman sachs" returns 25 Goldman-branded ETFs, "target" 20 target-date
+    funds, "bank of america" 15 preferred-share series. Those filled the whole
+    envelope and truncated Yahoo away, so GS.US, TGT.US, BAC.US and INTC.US
+    never reached the caller at all -- and a consumer call for any of them was
+    then refused as an unresolved identity, which is a whole scan or answer
+    lost to a name the index obviously carries.
+
+    Interleaving spends the cap on breadth instead of on one source's tail.
+
+    Args:
+        candidates: De-duplicated rows in fan-out order.
+
+    Returns:
+        The same rows, reordered so each source contributes in turn.
+    """
+    by_source: Dict[str, List[Dict[str, Any]]] = {}
+    for candidate in candidates:
+        by_source.setdefault(str(candidate.get("source") or ""), []).append(candidate)
+    return [
+        candidate
+        for row in itertools.zip_longest(*by_source.values())
+        for candidate in row
+        if candidate is not None
+    ]
 
 
 def _enrich_us_cik(
